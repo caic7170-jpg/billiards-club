@@ -82,10 +82,11 @@ export class BilliardsScene3D {
     this.calledPocketRing = null;
     this.calledPocketId = null;
 
-    // 巧克粉拋射特效＋巧克粉塵微粒＋慢動作重播狀態
+    // 巧克粉拋射特效＋巧克粉塵微粒＋慢動作重播狀態＋嘲諷特寫預覽鏡頭
     this.chalkFxList = [];
     this.dustParticles = [];
     this.replay = { active: false, data: null, cursor: 0, onEnd: null };
+    this.tauntPreview = { active: false, memberId: null, timer: 0 };
 
     // 滑鼠射線
     this.raycaster = new THREE.Raycaster();
@@ -2348,6 +2349,21 @@ export class BilliardsScene3D {
     this.avatarManager.applyRemotePose(pose, this.modeId || 'nineball');
   }
 
+  /**
+   * 觸發指定玩家的 3D 紳士嘲諷動作；若為本機玩家在第一人稱下發起，自動切 2.55 秒正面特寫鏡頭讓自己也看得到！
+   */
+  triggerAvatarTaunt(memberId, tauntId, label, isSelf = false) {
+    this.avatarManager.triggerTaunt(memberId, tauntId, label);
+    if (isSelf && (this.cameraMode === 'fp' || this.cameraMode === 'walk') && this.latestPhase !== 'simulating') {
+      this.tauntPreview = { active: true, memberId, timer: 2.55 };
+    }
+  }
+
+  cancelTauntPreview() {
+    this.tauntPreview.active = false;
+    this.tauntPreview.timer = 0;
+  }
+
   setRenderState({ phase, aim, showCue, isPlacing, placementRestriction, hoverPlacePos, avatarContext }) {
     if (phase !== undefined) this.latestPhase = phase;
     if (aim !== undefined) this.latestAim = aim;
@@ -2723,7 +2739,13 @@ export class BilliardsScene3D {
       }
     }
 
-    // 6. 先更新相機位置，再更新全場 3D 人像（讓近距鏡頭保護與 IK 握桿動作完全同步）
+    // 6. 先更新嘲諷特寫計時器與相機位置，再更新全場 3D 人像
+    if (this.tauntPreview.active) {
+      this.tauntPreview.timer -= clampedDt;
+      if (this.tauntPreview.timer <= 0 || this.latestPhase === 'simulating') {
+        this.tauntPreview.active = false;
+      }
+    }
     this.updateCamera(clampedDt, cueX, cueZ);
 
     if (this.avatarContext) {
@@ -2733,7 +2755,8 @@ export class BilliardsScene3D {
         cameraMode: this.cameraMode,
         cueBall,
         cueAnchor,
-        cameraPos: this.camera.position
+        cameraPos: this.camera.position,
+        tauntPreviewId: this.tauntPreview.active ? this.tauntPreview.memberId : null
       });
     }
 
@@ -2836,7 +2859,22 @@ export class BilliardsScene3D {
     const desiredPos = new THREE.Vector3();
     const desiredTarget = new THREE.Vector3();
 
-    if (this.cameraMode === 'top' || this.isPlacing) {
+    if (this.tauntPreview.active) {
+      // 正面 3/4 電影特寫鏡頭（適度拉開距離讓禮帽、雙手動作與身側漫畫氣泡 100% 完整入鏡不被頂部計分板遮擋！）
+      const av = this.avatarManager.avatars.get(this.tauntPreview.memberId);
+      if (av) {
+        const camYaw = av.currentYaw + 0.34;
+        const dist = 2.15;
+        desiredPos.set(
+          av.currentX + Math.cos(camYaw) * dist,
+          1.70,
+          av.currentZ + Math.sin(camYaw) * dist
+        );
+        desiredTarget.set(av.currentX, 1.54, av.currentZ);
+      } else {
+        this.tauntPreview.active = false;
+      }
+    } else if (this.cameraMode === 'top' || this.isPlacing) {
       // 高空俯視角：依螢幕長寬比動態計算高度，確保 6 個袋口與整張球桌在任何視窗比例都能完整呈現
       const halfFovTan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
       const aspect = Math.max(0.5, this.camera.aspect);

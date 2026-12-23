@@ -64,6 +64,9 @@ export class UIController {
       btnCamOrbit: document.getElementById('btn-cam-orbit'),
       btnCamTop: document.getElementById('btn-cam-top'),
       controlsHint: document.getElementById('controls-hint'),
+      btnTaunt: document.getElementById('btn-taunt'),
+      tauntPopover: document.getElementById('taunt-popover'),
+      tauntOptBtns: document.querySelectorAll('.taunt-opt'),
       btnChalkToss: document.getElementById('btn-chalk-toss'),
       btnUndo: document.getElementById('btn-undo'),
       btnPlaceCue: document.getElementById('btn-place-cue'),
@@ -220,6 +223,24 @@ export class UIController {
     this.el.btnCamWalk.addEventListener('click', () => this.cb.onCameraMode('walk'));
     this.el.btnCamOrbit.addEventListener('click', () => this.cb.onCameraMode('orbit'));
     this.el.btnCamTop.addEventListener('click', () => this.cb.onCameraMode('top'));
+    this.el.btnTaunt.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.el.tauntPopover.classList.toggle('hidden');
+      this.el.btnTaunt.blur();
+    });
+    this.el.tauntOptBtns.forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.el.tauntPopover.classList.add('hidden');
+        this.cb.onTaunt(btn.dataset.taunt);
+        btn.blur();
+      });
+    });
+    document.addEventListener('click', (e) => {
+      if (!this.el.tauntPopover.classList.contains('hidden') && !e.target.closest('.taunt-menu-wrap')) {
+        this.el.tauntPopover.classList.add('hidden');
+      }
+    });
     this.el.btnChalkToss.addEventListener('click', () => this.cb.onChalkToss());
     this.el.btnUndo.addEventListener('click', () => this.cb.onUndo());
     this.el.btnPlaceCue.addEventListener('click', () => this.cb.onTogglePlacing());

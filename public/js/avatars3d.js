@@ -624,13 +624,22 @@ export class AvatarManager3D {
     const leftShoe = makeShoeUnit();
     const rightShoe = makeShoeUnit();
 
-    // ---------- 6. 頭頂極簡低調黑金浮動名牌 ----------
+    // ---------- 6. 頭頂極簡低調黑金浮動名牌 ＋ 嘲諷專屬頭頂漫畫氣泡 ----------
     const nameplate = new THREE.Sprite(
       new THREE.SpriteMaterial({ transparent: true, depthTest: true })
     );
     nameplate.position.set(0, 2.04, 0);
     nameplate.scale.set(0.48, 0.125, 1);
     root.add(nameplate);
+
+    const tauntBubble = new THREE.Sprite(
+      new THREE.SpriteMaterial({ transparent: true, depthTest: false })
+    );
+    // 漫畫氣泡懸浮在紳士頭側上方，不被高禮帽或頂部 HUD 擋住
+    tauntBubble.position.set(0.06, 2.02, -0.44);
+    tauntBubble.scale.set(0.84, 0.26, 1);
+    tauntBubble.visible = false;
+    root.add(tauntBubble);
 
     const entry = {
       id: member.id,
@@ -642,6 +651,7 @@ export class AvatarManager3D {
       worldLimbsGroup,
       upperBody,
       headPivot,
+      hatGroup,
       leftHipAnchor,
       rightHipAnchor,
       leftShoulderAnchor,
@@ -657,6 +667,9 @@ export class AvatarManager3D {
       restGroup,
       nameplate,
       nameplateTex: null,
+      tauntBubble,
+      tauntBubbleTex: null,
+      taunt: { id: null, timer: 0, duration: 2.5 },
       statusBadge: '',
       walkCycle: Math.random() * Math.PI * 2,
       featherPhase: Math.random() * Math.PI * 2,
@@ -717,6 +730,59 @@ export class AvatarManager3D {
     entry.nameplateTex = tex;
     entry.nameplate.material.map = tex;
     entry.nameplate.material.needsUpdate = true;
+  }
+
+  /**
+   * 觸發指定玩家的 3D 嘲諷動作與頭頂黑金漫畫氣泡
+   */
+  triggerTaunt(memberId, tauntId = 'beckon', label = '😏 就這？來啊！') {
+    const entry = this.avatars.get(memberId);
+    if (!entry) return;
+    entry.taunt = {
+      id: tauntId,
+      timer: 2.55,
+      duration: 2.55
+    };
+    this.updateTauntBubble(entry, label);
+    entry.tauntBubble.visible = true;
+  }
+
+  updateTauntBubble(entry, label) {
+    const c = document.createElement('canvas');
+    c.width = 480;
+    c.height = 148;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, c.width, c.height);
+
+    // 氣泡主體＋底部小箭頭（黑金酒館奢華漫畫風）
+    ctx.fillStyle = 'rgba(14, 11, 10, 0.92)';
+    ctx.strokeStyle = '#e5b95c';
+    ctx.lineWidth = 4;
+    roundRect(ctx, 18, 12, c.width - 36, 98, 28);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(c.width / 2 - 14, 108);
+    ctx.lineTo(c.width / 2, 134);
+    ctx.lineTo(c.width / 2 + 14, 108);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#fef3c7';
+    ctx.font = '800 34px "Segoe UI", "Microsoft JhengHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(label || '').slice(0, 14), c.width / 2, 62);
+
+    if (entry.tauntBubbleTex) entry.tauntBubbleTex.dispose();
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    entry.tauntBubbleTex = tex;
+    entry.tauntBubble.material.map = tex;
+    entry.tauntBubble.material.opacity = 1;
+    entry.tauntBubble.material.needsUpdate = true;
   }
 
   /**
@@ -877,8 +943,23 @@ export class AvatarManager3D {
         entry.id === shooterId &&
         ((phase === 'aiming' && cueBall && !cueBall.pocketed && !(isViewer && shooterInWalkMode)) || isFollowingThrough);
 
-      let hide = isViewer && (cameraMode === 'fp' || cameraMode === 'walk');
-      if (!hide && cameraPos && (cameraMode === 'fp' || cameraMode === 'walk')) {
+      // 推進嘲諷計時器（正在蓄力或出桿瞬間會立即中斷嘲諷切回擊球姿勢，絕不卡手！）
+      if (entry.taunt?.timer > 0) {
+        if (isShootingNow && (cueAnchor?.isStriking || (cueAnchor?.power || 0) > 0.03)) {
+          entry.taunt.timer = 0;
+        } else {
+          entry.taunt.timer = Math.max(0, entry.taunt.timer - dt);
+        }
+      }
+      const isTaunting = (entry.taunt?.timer || 0) > 0;
+      const tauntU = isTaunting ? 1 - (entry.taunt.timer / entry.taunt.duration) : 0;
+      const tauntEnv = isTaunting ? Math.min(1, tauntU * 5.2, (1 - tauntU) * 4.6) : 0;
+      const tauntId = isTaunting ? entry.taunt.id : null;
+
+      // 自己的 3D 角色做嘲諷特寫預覽時強制顯示，讓自己也能清楚看到帥氣嘲諷動作！
+      const isTauntPreviewSelf = ctx.tauntPreviewId === entry.id && isTaunting;
+      let hide = isViewer && (cameraMode === 'fp' || cameraMode === 'walk') && !isTauntPreviewSelf;
+      if (!hide && !isTauntPreviewSelf && cameraPos && (cameraMode === 'fp' || cameraMode === 'walk')) {
         const dCam = Math.hypot(entry.currentX - cameraPos.x, entry.currentZ - cameraPos.z);
         if (dCam < 0.46) hide = true;
       }
@@ -886,10 +967,23 @@ export class AvatarManager3D {
       entry.root.visible = !hide;
       entry.worldLimbsGroup.visible = !hide;
 
-      const badge = isShootingNow
-        ? '擊球中'
-        : (entry.role === 'spectator' ? '觀戰' : '');
+      if (entry.tauntBubble) {
+        entry.tauntBubble.visible = !hide && isTaunting;
+        if (isTaunting) {
+          const popScale = Math.min(1, tauntU * 7.5);
+          const bounce = popScale < 1 ? (0.4 + Math.sin(popScale * Math.PI * 0.65) * 0.68) : 1;
+          entry.tauntBubble.scale.set(0.84 * bounce, 0.26 * bounce, 1);
+          entry.tauntBubble.position.y = 2.02 + Math.sin(tauntU * Math.PI * 4) * 0.025;
+          entry.tauntBubble.material.opacity = Math.min(1, (1 - tauntU) * 5.0);
+        }
+      }
+
+      const badge = isTaunting
+        ? '嘲諷中'
+        : (isShootingNow ? '擊球中' : (entry.role === 'spectator' ? '觀戰' : ''));
       this.updateNameplate(entry, entry.name, badge);
+
+      const effectiveShooting = isShootingNow && !isTaunting;
 
       let goalX = entry.targetX;
       let goalZ = entry.targetZ;
@@ -897,7 +991,7 @@ export class AvatarManager3D {
       let goalPitch = entry.targetPitch;
       let goalLean = 0;
 
-      if (isShootingNow) {
+      if (effectiveShooting) {
         if (!isFollowingThrough && cueBall) {
           const stance = this.computeShooterStance(cueBall.x, cueBall.z, shooterAimAngle, modeId);
           goalX = stance.x;
@@ -910,6 +1004,14 @@ export class AvatarManager3D {
         }
         goalPitch = -0.26;
         goalLean = 0.78;
+      } else if (isTaunting && isShootingNow && cueBall) {
+        // 輪到自己但按下嘲諷時，優雅起身面朝球桌做出完整嘲諷動作！
+        const stance = this.computeShooterStance(cueBall.x, cueBall.z, shooterAimAngle, modeId);
+        goalX = stance.x;
+        goalZ = stance.z;
+        goalYaw = stance.yaw;
+        goalPitch = -0.06;
+        goalLean = 0;
       } else {
         if ((local2pMode || entry.isAI) && entry.id !== shooterId && cueBall) {
           const mode = GAME_MODES[modeId] || GAME_MODES.nineball;
@@ -969,30 +1071,53 @@ export class AvatarManager3D {
       entry.root.position.set(entry.currentX, walkBob + stanceDrop, entry.currentZ);
       entry.root.rotation.y = -entry.currentYaw;
 
-      // 上半身優雅前傾與側身架桿
+      // 上半身優雅前傾、側身架桿或嘲諷動態（含禮帽微壓動作！）
       const idleBreath = Math.sin(now * 0.0022 + entry.walkCycle * 0.1) * 0.01;
-      entry.upperBody.rotation.z = lerpNum(
-        entry.upperBody.rotation.z,
-        -(goalLean + idleBreath),
-        Math.min(1, dt * 10)
-      );
-      entry.upperBody.rotation.y = lerpNum(
-        entry.upperBody.rotation.y,
-        isShootingNow ? -0.26 : 0,
-        Math.min(1, dt * 10)
-      );
+      let torsoLeanZ = -(goalLean + idleBreath);
+      let torsoYawY = effectiveShooting ? -0.26 : 0;
+      let headPitchZ = entry.currentPitch + (effectiveShooting ? 0.66 : goalLean * 0.56);
+      let headYawY = effectiveShooting ? 0.24 : 0;
+      let hatTiltZ = 0;
 
-      const headCounter = isShootingNow ? 0.66 : goalLean * 0.56;
-      entry.headPivot.rotation.z = lerpNum(
-        entry.headPivot.rotation.z,
-        entry.currentPitch + headCounter,
-        Math.min(1, dt * 10)
-      );
-      entry.headPivot.rotation.y = lerpNum(
-        entry.headPivot.rotation.y,
-        isShootingNow ? 0.24 : 0,
-        Math.min(1, dt * 10)
-      );
+      if (isTaunting) {
+        if (tauntId === 'beckon') {
+          // 😏 囂張後仰、下巴微抬點頭挑釁
+          torsoLeanZ = 0.16 * tauntEnv;
+          torsoYawY = 0.24 * tauntEnv;
+          headPitchZ = 0.18 * tauntEnv + Math.sin(tauntU * Math.PI * 6) * 0.09 * tauntEnv;
+          headYawY = -0.18 * tauntEnv;
+        } else if (tauntId === 'clap') {
+          // 👏 挺直腰桿、帶點嘲弄的慢速點頭
+          torsoLeanZ = 0.04 * tauntEnv;
+          headPitchZ = -0.04 + Math.sin(tauntU * Math.PI * 6) * 0.13 * tauntEnv;
+        } else if (tauntId === 'hattip') {
+          // 🎩 紳士微鞠躬並壓低帽簷耍帥！
+          torsoLeanZ = -0.15 * tauntEnv;
+          torsoYawY = -0.22 * tauntEnv;
+          headPitchZ = -0.12 * tauntEnv;
+          hatTiltZ = -0.24 * tauntEnv;
+        } else if (tauntId === 'yawn') {
+          // 🥱 前半段看錶不耐煩搖頭、後半段仰頭打哈欠
+          if (tauntU < 0.52) {
+            torsoLeanZ = -0.06 * tauntEnv;
+            headPitchZ = -0.24 * tauntEnv;
+            headYawY = Math.sin(tauntU * Math.PI * 10) * 0.24 * tauntEnv;
+          } else {
+            const yw = Math.sin(((tauntU - 0.52) / 0.48) * Math.PI);
+            torsoLeanZ = 0.14 * yw;
+            headPitchZ = 0.26 * yw;
+            headYawY = 0;
+          }
+        }
+      }
+
+      entry.upperBody.rotation.z = lerpNum(entry.upperBody.rotation.z, torsoLeanZ, Math.min(1, dt * 11));
+      entry.upperBody.rotation.y = lerpNum(entry.upperBody.rotation.y, torsoYawY, Math.min(1, dt * 11));
+      entry.headPivot.rotation.z = lerpNum(entry.headPivot.rotation.z, headPitchZ, Math.min(1, dt * 11));
+      entry.headPivot.rotation.y = lerpNum(entry.headPivot.rotation.y, headYawY, Math.min(1, dt * 11));
+      if (entry.hatGroup) {
+        entry.hatGroup.rotation.z = lerpNum(entry.hatGroup.rotation.z, hatTiltZ, Math.min(1, dt * 12));
+      }
 
       entry.nameplate.position.y = 2.04 - goalLean * 0.36;
 
@@ -1057,7 +1182,7 @@ export class AvatarManager3D {
       entry.rightShoe.rotation.set(0, -entry.currentYaw - (isShootingNow ? 0.35 : 0.10), 0);
 
       // ---------- 更新無縫西裝衣袖（IK 雙臂＋五指手掌） ----------
-      if (isShootingNow && (cueAnchor || isFollowingThrough)) {
+      if (effectiveShooting && (cueAnchor || isFollowingThrough)) {
         const tipPos = isFollowingThrough ? entry.lastStrikeTip : cueAnchor.tipPos;
         const cueDir = isFollowingThrough ? entry.lastStrikeDir : cueAnchor.dir;
         const pullAmount = isFollowingThrough
@@ -1108,6 +1233,75 @@ export class AvatarManager3D {
 
         const lArmPts = this.solveTwoBonePoints(lShoulder, bridgeTarget, leftPole, 0.34, 0.33);
         const rArmPts = this.solveTwoBonePoints(rShoulder, gripTarget, rightPole, 0.34, 0.33);
+
+        entry.leftArmTube.updateCurve(lShoulder, lArmPts.mid, lArmPts.end);
+        entry.rightArmTube.updateCurve(rShoulder, rArmPts.mid, rArmPts.end);
+
+        this.orientHand(entry.leftHandUnit, lArmPts.mid, lArmPts.end);
+        this.orientHand(entry.rightHandUnit, rArmPts.mid, rArmPts.end);
+      } else if (isTaunting) {
+        if (entry.restGroup) entry.restGroup.visible = false;
+        let lHand, rHand, lPole, rPole;
+
+        if (tauntId === 'beckon') {
+          // 😏 勾手挑釁：左手插腰、右手伸向前方對著對手連勾 4 下！
+          const curl = Math.sin(tauntU * Math.PI * 8);
+          lHand = new THREE.Vector3(
+            lHip.x + fwdX * 0.02 - rightX * 0.14,
+            lHip.y + 0.06,
+            lHip.z + fwdZ * 0.02 - rightZ * 0.14
+          );
+          rHand = new THREE.Vector3(
+            rShoulder.x + fwdX * (0.34 - curl * 0.11) - rightX * 0.06,
+            rShoulder.y + 0.05 + curl * 0.09,
+            rShoulder.z + fwdZ * (0.34 - curl * 0.11) - rightZ * 0.06
+          );
+          lPole = new THREE.Vector3(-rightX * 1.0 - fwdX * 0.2, 0.15, -rightZ * 1.0 - fwdZ * 0.2);
+          rPole = new THREE.Vector3(rightX * 0.65 + fwdX * 0.35, -0.45, rightZ * 0.65 + fwdZ * 0.35);
+        } else if (tauntId === 'clap') {
+          // 👏 慢動作鼓掌：雙手抬到胸前，配合音效慢節奏開合拍 3 下！
+          const sep = 0.025 + Math.pow(Math.abs(Math.sin(tauntU * Math.PI * 3)), 0.72) * 0.16;
+          const midX = (lShoulder.x + rShoulder.x) * 0.5 + fwdX * 0.34;
+          const midZ = (lShoulder.z + rShoulder.z) * 0.5 + fwdZ * 0.34;
+          const midY = (lShoulder.y + rShoulder.y) * 0.5 - 0.12 + Math.sin(tauntU * Math.PI * 6) * 0.02;
+          lHand = new THREE.Vector3(midX - rightX * sep, midY, midZ - rightZ * sep);
+          rHand = new THREE.Vector3(midX + rightX * sep, midY, midZ + rightZ * sep);
+          lPole = new THREE.Vector3(-rightX * 0.85, -0.65, -rightZ * 0.85);
+          rPole = new THREE.Vector3(rightX * 0.85, -0.65, rightZ * 0.85);
+        } else if (tauntId === 'hattip') {
+          // 🎩 紳士扶帽耍帥：右手舉起帥氣按住帽簷、左手向外優雅展開致意！
+          lHand = new THREE.Vector3(
+            lShoulder.x + fwdX * 0.20 - rightX * 0.34,
+            lShoulder.y - 0.16 + 0.06 * tauntEnv,
+            lShoulder.z + fwdZ * 0.20 - rightZ * 0.34
+          );
+          rHand = new THREE.Vector3(
+            rShoulder.x + fwdX * 0.20 - rightX * 0.04,
+            rShoulder.y + 0.33 * tauntEnv,
+            rShoulder.z + fwdZ * 0.20 - rightZ * 0.04
+          );
+          lPole = new THREE.Vector3(-rightX * 0.8 - fwdX * 0.2, -0.5, -rightZ * 0.8 - fwdZ * 0.2);
+          rPole = new THREE.Vector3(rightX * 0.95 + fwdX * 0.2, 0.25, rightZ * 0.95 + fwdZ * 0.2);
+        } else {
+          // 🥱 看錶打哈欠催促：前半段抬左手看錶搖頭，後半段舉右手遮嘴打大哈欠！
+          const watchPhase = tauntU < 0.52 ? 1 : Math.max(0, 1 - (tauntU - 0.52) * 5);
+          const yawnPhase = tauntU >= 0.45 ? Math.sin(Math.min(1, (tauntU - 0.45) / 0.55) * Math.PI) : 0;
+          lHand = new THREE.Vector3(
+            lShoulder.x + fwdX * (0.06 + 0.28 * watchPhase) + rightX * (0.14 * watchPhase - 0.04),
+            lShoulder.y - 0.56 + 0.50 * watchPhase,
+            lShoulder.z + fwdZ * (0.06 + 0.28 * watchPhase) + rightZ * (0.14 * watchPhase - 0.04)
+          );
+          rHand = new THREE.Vector3(
+            rShoulder.x + fwdX * (0.06 + 0.22 * yawnPhase) - rightX * (0.14 * yawnPhase - 0.04),
+            rShoulder.y - 0.56 + 0.68 * yawnPhase,
+            rShoulder.z + fwdZ * (0.06 + 0.22 * yawnPhase) - rightZ * (0.14 * yawnPhase - 0.04)
+          );
+          lPole = new THREE.Vector3(-rightX * 0.85, -0.55, -rightZ * 0.85);
+          rPole = new THREE.Vector3(rightX * 0.85, -0.35, rightZ * 0.85);
+        }
+
+        const lArmPts = this.solveTwoBonePoints(lShoulder, lHand, lPole, 0.34, 0.33);
+        const rArmPts = this.solveTwoBonePoints(rShoulder, rHand, rPole, 0.34, 0.33);
 
         entry.leftArmTube.updateCurve(lShoulder, lArmPts.mid, lArmPts.end);
         entry.rightArmTube.updateCurve(rShoulder, rArmPts.mid, rArmPts.end);
@@ -1165,6 +1359,7 @@ export class AvatarManager3D {
     entry.leftLegTube.dispose();
     entry.rightLegTube.dispose();
     if (entry.nameplateTex) entry.nameplateTex.dispose();
+    if (entry.tauntBubbleTex) entry.tauntBubbleTex.dispose();
   }
 }
 

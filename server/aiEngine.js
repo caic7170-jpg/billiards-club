@@ -668,11 +668,11 @@ export function computeAIShot(match, aiPlayerId, levelId = 'pro') {
         escapeAttempts.push({ angle: ang - 0.03, power: 0.56, spinX: 0, spinY: 0, elevation: 0 });
       }
 
-      // 2) 世界之巔專屬：3D 跳球（Jump Shot）直飛越過障礙球！
+      // 2) 世界之巔專屬：3D 跳球（Jump Shot）直飛越過障礙球（微定桿落地穩停，避免跳球洗袋）！
       const directAng = Math.atan2(target.z - cue.z, target.x - cue.x);
       if (cfg.id === 'apex' && !match.modeId.startsWith('snooker')) {
-        escapeAttempts.push({ angle: directAng, power: 0.68, spinX: 0, spinY: 0.15, elevation: 0.68 });
-        escapeAttempts.push({ angle: directAng, power: 0.78, spinX: 0, spinY: 0.10, elevation: 0.78 });
+        escapeAttempts.push({ angle: directAng, power: 0.66, spinX: 0, spinY: -0.05, elevation: 0.68 });
+        escapeAttempts.push({ angle: directAng, power: 0.76, spinX: 0, spinY: -0.08, elevation: 0.78 });
       }
 
       // 3) 大弧線扎桿（Massé Curve）繞過障礙球！

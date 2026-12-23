@@ -371,4 +371,99 @@ export class SoundEngine {
     osc.start(now);
     osc.stop(now + 0.25);
   }
+
+  /**
+   * 3D 紳士嘲諷專屬音效（勾手響指、三連慢鼓掌、爵士扶帽和弦、悶音長號打哈欠）
+   */
+  playTauntSound(tauntId = 'beckon') {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    if (tauntId === 'clap') {
+      // 3 下充滿嘲諷感的慢動作掌聲（與 3D 雙手拍合節拍精準同步！）
+      for (const offset of [0.36, 1.08, 1.80]) {
+        const t = now + offset;
+        const dur = 0.085;
+        const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < d.length; i++) {
+          const env = Math.exp(-i / (ctx.sampleRate * 0.018));
+          d[i] = (Math.random() * 2 - 1) * env;
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(1450 + Math.random() * 180, t);
+        bp.Q.setValueAtTime(1.4, t);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.32, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+        src.connect(bp).connect(g).connect(ctx.destination);
+        src.start(t);
+      }
+      return;
+    }
+
+    if (tauntId === 'hattip') {
+      // 優雅復古爵士大九和弦滑奏
+      const chord = [440, 554.37, 659.25, 830.61, 987.77];
+      chord.forEach((freq, i) => {
+        const t = now + i * 0.045;
+        const osc = ctx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, t);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.09, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.45);
+        osc.connect(g).connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.46);
+      });
+      return;
+    }
+
+    if (tauntId === 'yawn') {
+      // 俏皮悶音長號「哇—哇—哇～～」催促音效
+      const notes = [
+        { f0: 330, f1: 311, t: 0.00, dur: 0.24 },
+        { f0: 293, f1: 277, t: 0.28, dur: 0.24 },
+        { f0: 261, f1: 196, t: 0.56, dur: 0.55 }
+      ];
+      for (const n of notes) {
+        const t = now + n.t;
+        const osc = ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(n.f0, t);
+        osc.frequency.exponentialRampToValueAtTime(n.f1, t + n.dur);
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(680, t);
+        lp.frequency.linearRampToValueAtTime(340, t + n.dur);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.09, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + n.dur);
+        osc.connect(lp).connect(g).connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + n.dur + 0.02);
+      }
+      return;
+    }
+
+    // 預設 beckon（勾手挑釁）：雙響指＋俏皮上揚挑釁滑音
+    for (const offset of [0.06, 0.26]) {
+      const t = now + offset;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(offset < 0.15 ? 420 : 540, t);
+      osc.frequency.exponentialRampToValueAtTime(offset < 0.15 ? 640 : 880, t + 0.10);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.14, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.14);
+    }
+  }
 }

@@ -1037,6 +1037,65 @@ export class RoomManager {
     });
   }
 
+  /**
+   * 3D 紳士嘲諷／互動動作廣播（多人同步動作＋頭頂氣泡＋音效；對戰 AI 時 AI 還會反嘴！）
+   */
+  triggerTaunt(socket, { tauntId = 'beckon' } = {}) {
+    const room = this.getRoomBySocket(socket);
+    if (!room) return;
+    const member = room.members.find(m => m.id === socket.id);
+    if (!member) return;
+
+    const TAUNTS = {
+      beckon: '😏 就這？來啊！',
+      clap:   '👏 打得真好（棒讀）',
+      hattip: '🎩 承讓了各位～',
+      yawn:   '🥱 天都要亮了啦...'
+    };
+    const safeId = TAUNTS[tauntId] ? tauntId : 'beckon';
+    const now = Date.now();
+    if (member.lastTauntTs && now - member.lastTauntTs < 1700) return;
+    member.lastTauntTs = now;
+
+    // 本機雙人模式下讓正在擊球或對應的 3D 角色演出；線上與 AI 模式一律由發起者本人演出
+    let actor = member;
+    if (room.roomType === 'local2p' && room.match) {
+      const curPlayer = room.match.players[room.match.currentTurnIndex];
+      const curMember = room.members.find(m => m.id === curPlayer?.id);
+      if (curMember) actor = curMember;
+    }
+
+    this.io.to(room.code).emit('avatar_taunt', {
+      id: actor.id,
+      name: actor.name,
+      tauntId: safeId,
+      label: TAUNTS[safeId]
+    });
+
+    // 彩蛋：在 AI 對戰模式嘲諷電腦時，AI 站在一旁有機會帥氣回嗆！
+    if (room.roomType === 'vs_ai' && room.match && room.match.phase !== 'simulating') {
+      const aiMember = room.members.find(m => m.isAI);
+      const curShooterId = room.match.players[room.match.currentTurnIndex]?.id;
+      if (aiMember && curShooterId !== aiMember.id && Math.random() < 0.65) {
+        const replies = [
+          { tauntId: 'hattip', label: '🎩 等會兒看我清台' },
+          { tauntId: 'beckon', label: '😏 儘管放馬過來！' },
+          { tauntId: 'clap',   label: '👏 希望這桿別失誤喔' }
+        ];
+        const pick = replies[Math.floor(Math.random() * replies.length)];
+        setTimeout(() => {
+          if (!this.rooms.has(room.code)) return;
+          this.io.to(room.code).emit('avatar_taunt', {
+            id: aiMember.id,
+            name: aiMember.name,
+            tauntId: pick.tauntId,
+            label: pick.label
+          });
+        }, 1250);
+      }
+    }
+  }
+
   pushSystemChat(room, text) {
     const msg = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,

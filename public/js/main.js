@@ -23,6 +23,7 @@ let walkInitializedRoom = '';
 let lastAvatarSyncTs = 0;
 let wasMyTurnLastState = null;
 let wasWalkingLastFrame = false;
+let lastSelectedTaunt = 'beckon';
 let crouchStandReturning = false;
 
 // 本地瞄準與蓄力狀態
@@ -157,7 +158,12 @@ const ui = new UIController({
     }
   },
   onCameraMode(mode) {
+    scene3d.cancelTauntPreview();
     setActiveCameraMode(mode);
+  },
+  onTaunt(tauntId = 'beckon') {
+    lastSelectedTaunt = tauntId || 'beckon';
+    socket.emit('avatar_taunt', { tauntId: lastSelectedTaunt });
   },
   onChalkToss() {
     const rx = (Math.random() - 0.5) * 1.4;
@@ -479,6 +485,15 @@ socket.on('chalk_toss', ({ sender, targetX, targetZ }) => {
   ui.showToast(`${sender} 丟了一塊巧克粉！`);
 });
 
+socket.on('avatar_taunt', ({ id, name, tauntId, label }) => {
+  const isSelf = id === mySocketId || (roomState?.roomType === 'local2p');
+  scene3d.triggerAvatarTaunt(id, tauntId, label, isSelf);
+  sound.playTauntSound(tauntId);
+  if (!isSelf) {
+    ui.showToast(`${name}：${label}`);
+  }
+});
+
 // =========================================================================
 // 輔助功能：智慧初始瞄準方向、送出擊球、節流同步
 // =========================================================================
@@ -738,6 +753,9 @@ window.addEventListener('keydown', (e) => {
   } else if (e.code === 'KeyB' && canControlCurrentTurn() && roomState?.match?.ballInHand) {
     const nextPlacing = roomState.match.phase !== 'placing';
     socket.emit('set_placing_mode', nextPlacing);
+  } else if (e.code === 'KeyF' && roomState?.status === 'playing') {
+    // 一鍵快捷嘲諷（按 F 直接對著對手做出帥氣／欠揍的 3D 紳士嘲諷動作！）
+    socket.emit('avatar_taunt', { tauntId: lastSelectedTaunt });
   } else if (e.code === 'KeyT' && roomState?.status === 'playing' && roomState.roomType !== 'solo') {
     socket.emit('chalk_toss', {
       targetX: (Math.random() - 0.5) * 1.4,
@@ -758,6 +776,7 @@ window.addEventListener('keydown', (e) => {
         document.activeElement.blur();
       }
       if (canShootNow()) {
+        scene3d.cancelTauntPreview();
         if (!spaceCharging && !spaceCanceled) {
           spaceCharging = true;
           spaceChargeDir = 1;

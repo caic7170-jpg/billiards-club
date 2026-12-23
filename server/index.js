@@ -23,10 +23,15 @@ export function createServer({ port = Number(process.env.PORT) || 3000 } = {}) {
     pingInterval: 15000
   });
 
-  // 提供前端靜態檔案、共用規則／物理模組，以及本地 Three.js（免外部 CDN）
-  app.use('/shared', express.static(path.join(ROOT_DIR, 'shared')));
+  // 提供前端靜態檔案、共用規則／物理模組，以及本地 Three.js（免外部 CDN，附帶 no-cache 確保雲端更新立即生效！）
+  const noCacheStatic = {
+    setHeaders(res) {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  };
+  app.use('/shared', express.static(path.join(ROOT_DIR, 'shared'), noCacheStatic));
   app.use('/vendor/three', express.static(path.join(ROOT_DIR, 'node_modules/three/build')));
-  app.use(express.static(path.join(ROOT_DIR, 'public')));
+  app.use(express.static(path.join(ROOT_DIR, 'public'), noCacheStatic));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, rooms: roomManager.rooms.size });
@@ -129,6 +134,10 @@ export function createServer({ port = Number(process.env.PORT) || 3000 } = {}) {
 
     socket.on('chalk_toss', (payload) => {
       roomManager.tossChalk(socket, payload);
+    });
+
+    socket.on('avatar_taunt', (payload) => {
+      roomManager.triggerTaunt(socket, payload);
     });
 
     socket.on('disconnect', () => {
