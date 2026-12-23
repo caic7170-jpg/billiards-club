@@ -66,9 +66,45 @@ export function createServer({ port = Number(process.env.PORT) || 3000 } = {}) {
       if (typeof cb === 'function') cb(res);
     });
 
-    socket.on('start_match', (cb) => {
-      const res = roomManager.startMatch(socket);
+    socket.on('start_match', (optsOrCb, maybeCb) => {
+      const opts = typeof optsOrCb === 'function' ? {} : (optsOrCb || {});
+      const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
+      const res = roomManager.startMatch(socket, opts);
       if (typeof cb === 'function') cb(res);
+    });
+
+    socket.on('switch_team', (cb) => {
+      const res = roomManager.switchTeam(socket);
+      if (typeof cb === 'function') cb(res);
+    });
+
+    socket.on('fill_doubles_ai', (cb) => {
+      const res = roomManager.fillDoublesAI(socket);
+      if (typeof cb === 'function') cb(res);
+    });
+
+    socket.on('use_extension', (cb) => {
+      const res = roomManager.useExtension(socket);
+      if (typeof cb === 'function') cb(res);
+    });
+
+    socket.on('load_challenge', (challengeId, cb) => {
+      const res = roomManager.loadChallenge(socket, challengeId);
+      if (typeof cb === 'function') cb(res);
+    });
+
+    socket.on('retry_challenge', (cb) => {
+      const res = roomManager.retryChallenge(socket);
+      if (typeof cb === 'function') cb(res);
+    });
+
+    socket.on('report_career', (profile, cb) => {
+      const res = roomManager.reportCareerProfile(socket, profile);
+      if (typeof cb === 'function') cb(res);
+    });
+
+    socket.on('get_leaderboard', (cb) => {
+      if (typeof cb === 'function') cb({ ok: true, leaderboard: roomManager.getLeaderboard() });
     });
 
     socket.on('return_to_lobby', (cb) => {

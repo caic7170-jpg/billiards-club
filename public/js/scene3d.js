@@ -72,14 +72,15 @@ export class BilliardsScene3D {
     );
     this.avatarManager = new AvatarManager3D(this.avatarsGroup);
 
-    // 電影級後製光影（EffectComposer + 克制暖金 UnrealBloomPass + ACES OutputPass，可一鍵切換流暢模式）
+    // 電影級後製光影（半解析度 UnrealBloomPass 省 4× GPU 負載，支援 120Hz 螢幕滿血順跑；亦可一鍵切 120FPS 競技極速！）
+    this.qualityMode = 'cinema'; // 'cinema' | 'pro120' | 'fast'
     this.highQuality = true;
     this.composer = null;
     this.bloomPass = null;
     try {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(800, 600), 0.16, 0.38, 0.90);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(480, 320), 0.15, 0.36, 0.90);
       this.composer.addPass(this.bloomPass);
       this.composer.addPass(new OutputPass());
     } catch {
@@ -184,15 +185,47 @@ export class BilliardsScene3D {
     const h = Math.max(1, this.container.clientHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    const maxDpr = this.qualityMode === 'fast' ? 1.0 : (this.qualityMode === 'pro120' ? 1.5 : 2.0);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     this.renderer.setSize(w, h);
     if (this.composer) {
       this.composer.setPixelRatio(this.renderer.getPixelRatio());
       this.composer.setSize(w, h);
+      if (this.bloomPass) {
+        // 半解析度 Bloom 泛光：畫質肉眼無差但 GPU 填滿率大幅減少 4 倍，輕鬆推上 120FPS！
+        this.bloomPass.resolution.set(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5)));
+      }
     }
   }
 
+  setQualityMode(mode = 'cinema') {
+    this.qualityMode = ['cinema', 'pro120', 'fast'].includes(mode) ? mode : 'cinema';
+    this.highQuality = this.qualityMode === 'cinema';
+    this.resize();
+  }
+
   setHighQuality(enabled) {
-    this.highQuality = Boolean(enabled);
+    this.setQualityMode(enabled ? 'cinema' : 'pro120');
+  }
+
+  /**
+   * 凍結完全靜止的建築／球桌網格矩陣，避免 120Hz 高幀率每幀重複計算上百個靜態世界矩陣
+   */
+  freezeStaticGroup(group, skipObjects = []) {
+    const skipSet = new Set(skipObjects.filter(Boolean));
+    group.updateMatrixWorld(true);
+    group.traverse((obj) => {
+      if (obj === group || skipSet.has(obj)) return;
+      let p = obj.parent;
+      while (p && p !== group) {
+        if (skipSet.has(p)) return;
+        p = p.parent;
+      }
+      if (obj.isMesh) {
+        obj.updateMatrix();
+        obj.matrixAutoUpdate = false;
+      }
+    });
   }
 
   setFocusZoom(active) {
@@ -484,6 +517,7 @@ export class BilliardsScene3D {
 
     this.lampMeshGroup = lampGroup;
     this.roomGroup.add(lampGroup);
+    this.freezeStaticGroup(this.roomGroup, [this.lampMeshGroup, this.ceilingGroup]);
   }
 
   /**
@@ -948,61 +982,74 @@ export class BilliardsScene3D {
     const sideCut = t.sideGap + 0.056;        // 中袋護口在木框上的延伸接合距離
 
     // =========================================================================
-    // 共用博物館級 PBR 擬真材質（實木凹凸清漆、絨布絲絨微光 Sheen、拉絲金屬粗糙度、壓紋真皮）
+    // 共用博物館級 PBR 擬真材質（2K 山形木紋凹凸清漆、真實法線球呢、拉絲金屬粗糙度、手縫真皮）
     // =========================================================================
     const woodTex = this.createRailWoodTexture(t.railWood);
     woodTex.wrapS = THREE.RepeatWrapping;
     woodTex.wrapT = THREE.RepeatWrapping;
     const woodBumpTex = this.createWoodBumpTexture();
-    const feltBumpTex = this.createFeltBumpTexture();
+    const feltNormalTex = this.createFeltNormalTexture();
     const metalRoughTex = this.createBrushedMetalRoughnessTexture();
     const leatherBumpTex = this.createLeatherBumpTexture();
+    const stitchedLeatherTex = this.createStitchedLeatherTexture(isAmerican);
 
     const woodMat = new THREE.MeshPhysicalMaterial({
       map: woodTex,
       bumpMap: woodBumpTex,
-      bumpScale: 0.0026,
-      roughness: 0.22,
+      bumpScale: 0.0028,
+      roughness: 0.19,
       metalness: 0.04,
-      clearcoat: 0.78,
-      clearcoatRoughness: 0.14,
-      envMapIntensity: 1.18
+      clearcoat: 0.90,
+      clearcoatRoughness: 0.11,
+      envMapIntensity: 1.25
     });
 
     const woodDarkMat = new THREE.MeshPhysicalMaterial({
       map: woodTex,
       bumpMap: woodBumpTex,
-      bumpScale: 0.0022,
-      color: '#7a6358',
-      roughness: 0.34,
+      bumpScale: 0.0024,
+      color: '#6e564b',
+      roughness: 0.30,
       metalness: 0.05,
-      clearcoat: 0.45
+      clearcoat: 0.52
+    });
+
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: '#1f2329',
+      metalness: 0.82,
+      roughness: 0.42
     });
 
     const castingMetalMat = new THREE.MeshStandardMaterial({
-      color: isAmerican ? '#c4cbd4' : '#d6a94e', // 美式拉絲銀鎳 vs 中式／司諾克拋光實心黃銅
+      color: isAmerican ? '#b4bcc6' : '#d6a94e', // 美式霧面拉絲銀鎳 vs 中式／司諾克拋光實心黃銅
       roughnessMap: metalRoughTex,
-      metalness: 0.92,
-      roughness: isAmerican ? 0.25 : 0.19,
-      envMapIntensity: 1.32
+      metalness: 0.90,
+      roughness: isAmerican ? 0.30 : 0.21,
+      envMapIntensity: 1.22
     });
 
     const trimAccentMat = new THREE.MeshStandardMaterial({
-      color: isAmerican ? '#9ba4b0' : '#c4963f',
-      metalness: 0.88,
-      roughness: 0.24
+      color: isAmerican ? '#8b95a3' : '#c4963f',
+      metalness: 0.86,
+      roughness: 0.26
     });
 
     const sheenTint = new THREE.Color(feltPal.feltColor).lerp(new THREE.Color('#ffffff'), 0.08);
     const cushionMat = new THREE.MeshPhysicalMaterial({
       color: feltPal.cushionColor,
-      bumpMap: feltBumpTex,
-      bumpScale: 0.0018,
+      normalMap: feltNormalTex,
+      normalScale: new THREE.Vector2(0.26, 0.26),
       roughness: 0.86,
       metalness: 0.01,
-      sheen: 0.22,
+      sheen: 0.24,
       sheenRoughness: 0.78,
       sheenColor: sheenTint
+    });
+
+    const shelfFeltMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(feltPal.feltAccent).multiplyScalar(0.62),
+      roughness: 0.92,
+      metalness: 0.0
     });
 
     const facingMat = new THREE.MeshStandardMaterial({
@@ -1012,23 +1059,23 @@ export class BilliardsScene3D {
     });
 
     const leatherMat = new THREE.MeshStandardMaterial({
-      color: isAmerican ? '#161312' : '#2c1810',
+      map: stitchedLeatherTex,
       bumpMap: leatherBumpTex,
-      bumpScale: 0.0032,
-      roughness: 0.54,
-      metalness: 0.08
+      bumpScale: 0.0034,
+      roughness: isAmerican ? 0.68 : 0.50,
+      metalness: 0.06
     });
 
     const holeMat = new THREE.MeshBasicMaterial({ color: '#030406' });
 
     // =========================================================================
-    // 1. 真實挖孔石板＋賽用 Simonis/Strachan 飽滿深邃絲絨球呢主桌面（6 個實體中空圓洞！）
+    // 1. 真實挖孔石板＋賽用 Simonis/Strachan 法線織紋球呢主桌面（6 個實體中空圓洞！）
     // =========================================================================
     const feltTex = this.createFeltTexture(modeId);
     const feltMat = new THREE.MeshPhysicalMaterial({
       map: feltTex,
-      bumpMap: feltBumpTex,
-      bumpScale: 0.0019,
+      normalMap: feltNormalTex,
+      normalScale: new THREE.Vector2(0.28, 0.28),
       roughness: 0.88,
       metalness: 0.01,
       sheen: 0.24,
@@ -1206,7 +1253,10 @@ export class BilliardsScene3D {
     const shortWoodGeo = buildWoodRailBar(shortSegLen);
     const railY = TABLE_SURFACE_Y + (railHeight - 0.006) / 2;
 
-    // 4 段長邊實木頂框（上左、上右、下左、下右）
+    // 4 段長邊實木頂框（上左、上右、下左、下右）＋ 庫邊與木框間細緻收邊木槽（Featherstrip Seam）
+    const seamMat = new THREE.MeshStandardMaterial({ color: '#140c08', roughness: 0.72 });
+    const longStripGeo = new THREE.BoxGeometry(longSegLen, 0.008, 0.004);
+    const longSeamGeo = new THREE.BoxGeometry(longSegLen, 0.003, 0.005);
     for (const sz of [-1, 1]) {
       for (const sx of [-1, 1]) {
         const bar = new THREE.Mesh(longWoodGeo, woodMat);
@@ -1220,8 +1270,12 @@ export class BilliardsScene3D {
         bar.receiveShadow = true;
         this.tableGroup.add(bar);
 
+        const seam = new THREE.Mesh(longSeamGeo, seamMat);
+        seam.position.set(sx * (sideCut + longSegLen / 2), TABLE_SURFACE_Y + cushionHeight + 0.0005, sz * (halfW + cushionThick + 0.001));
+        this.tableGroup.add(seam);
+
         // 外側木框細緻金屬嵌條（與護角鑄件無縫視覺串連）
-        const strip = new THREE.Mesh(new THREE.BoxGeometry(longSegLen, 0.008, 0.004), trimAccentMat);
+        const strip = new THREE.Mesh(longStripGeo, trimAccentMat);
         strip.position.set(
           sx * (sideCut + longSegLen / 2),
           TABLE_SURFACE_Y + railHeight * 0.42,
@@ -1232,6 +1286,8 @@ export class BilliardsScene3D {
     }
 
     // 2 段短邊實木頂框（左頂庫、右底庫）
+    const shortStripGeo = new THREE.BoxGeometry(0.004, 0.008, shortSegLen);
+    const shortSeamGeo = new THREE.BoxGeometry(0.005, 0.003, shortSegLen);
     for (const sx of [-1, 1]) {
       const bar = new THREE.Mesh(shortWoodGeo, woodMat);
       bar.rotation.y = sx > 0 ? 0 : Math.PI;
@@ -1244,7 +1300,11 @@ export class BilliardsScene3D {
       bar.receiveShadow = true;
       this.tableGroup.add(bar);
 
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.008, shortSegLen), trimAccentMat);
+      const seam = new THREE.Mesh(shortSeamGeo, seamMat);
+      seam.position.set(sx * (halfL + cushionThick + 0.001), TABLE_SURFACE_Y + cushionHeight + 0.0005, 0);
+      this.tableGroup.add(seam);
+
+      const strip = new THREE.Mesh(shortStripGeo, trimAccentMat);
       strip.position.set(
         sx * (halfL + borderW + 0.001),
         TABLE_SURFACE_Y + railHeight * 0.42,
@@ -1253,31 +1313,75 @@ export class BilliardsScene3D {
       this.tableGroup.add(strip);
     }
 
-    // 頂庫正中鑲嵌金屬賽事銘牌（Nameplate — Brunswick / Star / Riley 經典標誌）
+    // 頂庫正中深蝕刻防過曝金屬賽事銘牌（Recessed Dark Engraved Nameplate — 高對比香檳金雕字絕不反光變白！）
     const plateTex = this.createNameplateTexture(modeId);
+    const plateBezel = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.0022, 0.152), trimAccentMat);
+    plateBezel.position.set(-(halfL + cushionThick + woodRailW * 0.52), TABLE_SURFACE_Y + railHeight + 0.0004, 0);
     const plateMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.036, 0.0025, 0.145),
-      new THREE.MeshPhysicalMaterial({
+      new THREE.BoxGeometry(0.036, 0.0026, 0.144),
+      new THREE.MeshStandardMaterial({
         map: plateTex,
-        metalness: 0.72,
-        roughness: 0.24,
-        clearcoat: 0.6
+        metalness: 0.46,
+        roughness: 0.44
       })
     );
-    plateMesh.position.set(-(halfL + cushionThick + woodRailW * 0.52), TABLE_SURFACE_Y + railHeight + 0.0006, 0);
-    this.tableGroup.add(plateMesh);
+    plateMesh.position.set(-(halfL + cushionThick + woodRailW * 0.52), TABLE_SURFACE_Y + railHeight + 0.0008, 0);
+    this.tableGroup.add(plateBezel, plateMesh);
 
-    // 經典鑲嵌瞄點（美式九球：珍珠貝菱形；中式黑八：金邊象牙圓點；司諾克依傳統保持純淨木紋）
+    // 美式九號球專屬：底庫木框正中內嵌 Brunswick Gold Crown 標誌性「四聯機械金屬計分撥輪（Score Counter Wheels）」！
+    if (isAmerican) {
+      const scX = halfL + cushionThick + woodRailW * 0.52;
+      const scBase = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.003, 0.155), steelMat);
+      scBase.position.set(scX, TABLE_SURFACE_Y + railHeight + 0.0006, 0);
+      this.tableGroup.add(scBase);
+      const wheelGeo = new THREE.CylinderGeometry(0.011, 0.011, 0.018, 16);
+      const wheelMat = new THREE.MeshStandardMaterial({ color: '#d8cfb8', roughness: 0.36, metalness: 0.25 });
+      for (let w = 0; w < 4; w++) {
+        const wz = -0.048 + w * 0.032;
+        const wheel = new THREE.Mesh(wheelGeo, wheelMat);
+        wheel.rotation.x = Math.PI / 2;
+        wheel.position.set(scX, TABLE_SURFACE_Y + railHeight + 0.0028, wz);
+        this.tableGroup.add(wheel);
+      }
+    }
+
+    // 方案 4 微細節：遠側頭庫木框上隨手放置一顆真實藍色 Master 巧克粉塊（含紙標與凹面粉頂，絕不影響球路！）
+    const chalkGroup = new THREE.Group();
+    chalkGroup.position.set(-(halfL + cushionThick + woodRailW * 0.54), TABLE_SURFACE_Y + railHeight + 0.012, -(halfW * 0.58));
+    chalkGroup.rotation.y = 0.42;
+    const chalkWrapper = new THREE.Mesh(
+      new THREE.BoxGeometry(0.023, 0.023, 0.023),
+      new THREE.MeshStandardMaterial({ color: '#1b3f7a', roughness: 0.65 })
+    );
+    const chalkBand = new THREE.Mesh(
+      new THREE.BoxGeometry(0.0235, 0.011, 0.0235),
+      new THREE.MeshStandardMaterial({ color: '#e6decb', roughness: 0.72 })
+    );
+    const chalkTop = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.009, 0.007, 0.003, 12),
+      new THREE.MeshStandardMaterial({ color: '#2b7bd6', roughness: 0.94 })
+    );
+    chalkTop.position.y = 0.0112;
+    chalkGroup.add(chalkWrapper, chalkBand, chalkTop);
+    this.tableGroup.add(chalkGroup);
+
+    // 經典鑲嵌瞄點（美式九球：黑檀嵌邊虹彩珍珠貝菱形；中式黑八：金邊象牙圓點；司諾克依傳統保持純淨木紋）
     if (!isSnooker) {
+      const pearlTex = this.createPearlSightTexture();
       const sightMat = new THREE.MeshPhysicalMaterial({
-        color: '#f5ecd4',
-        metalness: 0.22,
-        roughness: 0.14,
-        clearcoat: 0.95
+        map: pearlTex,
+        metalness: 0.18,
+        roughness: 0.12,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.08
       });
+      const borderMat = new THREE.MeshStandardMaterial({ color: '#141110', roughness: 0.4 });
       const sightGeo = isAmerican
-        ? new THREE.BoxGeometry(0.011, 0.0024, 0.011)
-        : new THREE.CylinderGeometry(0.0062, 0.0062, 0.0024, 16);
+        ? new THREE.BoxGeometry(0.0105, 0.0018, 0.0105)
+        : new THREE.CylinderGeometry(0.0062, 0.0062, 0.0018, 16);
+      const borderGeo = isAmerican
+        ? new THREE.BoxGeometry(0.0135, 0.0012, 0.0135)
+        : new THREE.RingGeometry(0.0062, 0.0080, 16);
       const sightOffset = cushionThick + woodRailW * 0.50;
 
       const placeSight = (x, z) => {
@@ -1285,10 +1389,15 @@ export class BilliardsScene3D {
         if (isAmerican) s.rotation.y = Math.PI / 4;
         s.position.set(x, TABLE_SURFACE_Y + railHeight + 0.0005, z);
         this.tableGroup.add(s);
-        if (isChinese) {
-          const ring = new THREE.Mesh(new THREE.RingGeometry(0.0062, 0.0078, 16), castingMetalMat);
+        if (isAmerican) {
+          const b = new THREE.Mesh(borderGeo, borderMat);
+          b.rotation.y = Math.PI / 4;
+          b.position.set(x, TABLE_SURFACE_Y + railHeight + 0.0002, z);
+          this.tableGroup.add(b);
+        } else if (isChinese) {
+          const ring = new THREE.Mesh(borderGeo, castingMetalMat);
           ring.rotation.x = -Math.PI / 2;
-          ring.position.set(x, TABLE_SURFACE_Y + railHeight + 0.0018, z);
+          ring.position.set(x, TABLE_SURFACE_Y + railHeight + 0.0015, z);
           this.tableGroup.add(ring);
         }
       };
@@ -1426,6 +1535,15 @@ export class BilliardsScene3D {
         ? Math.atan2(Math.sign(p.z), Math.sign(p.x))
         : Math.atan2(p.z, 0);
 
+      // 實體弧形包布石板袋沿（Curved Beveled Slate Pocket Shelf — 球沿圓弧布邊順勢滾落進洞！）
+      const shelfLip = new THREE.Mesh(
+        new THREE.TorusGeometry(holeR + 0.002, 0.0048, 10, 28),
+        shelfFeltMat
+      );
+      shelfLip.rotation.x = Math.PI / 2;
+      shelfLip.position.set(p.x, TABLE_SURFACE_Y - 0.0038, p.z);
+      this.tableGroup.add(shelfLip);
+
       // 實體中空深黑落球井（上方敞開無封蓋！讓你完整看見球越過石板袋沿滾入洞內並自由落體墜下）
       const holeWell = new THREE.Mesh(
         new THREE.CylinderGeometry(holeR, holeR * 0.90, 0.16, 28, 1, true),
@@ -1440,7 +1558,7 @@ export class BilliardsScene3D {
       holeFloor.position.set(p.x, TABLE_SURFACE_Y - 0.155, p.z);
       this.tableGroup.add(holeFloor);
 
-      // 內嵌於金屬鑄件內圈的手縫深棕／黑真皮護口內襯（Leather Pocket Shield）
+      // 內嵌於金屬鑄件內圈的手縫車線牛皮護擋（司諾克/黑八）或齊平霧黑橡膠防撞內襯（美式九球）
       const shieldArc = p.type === 'corner' ? Math.PI * 1.18 : Math.PI * 1.04;
       const shieldGeo = new THREE.CylinderGeometry(
         holeR + 0.002, holeR + 0.001, railHeight + 0.012, 24, 1, true,
@@ -1450,6 +1568,16 @@ export class BilliardsScene3D {
       shield.position.set(p.x, TABLE_SURFACE_Y + railHeight * 0.36, p.z);
       shield.material.side = THREE.DoubleSide;
       this.tableGroup.add(shield);
+
+      // 護口內襯頂部圓弧收邊條（讓袋口內緣平滑圓潤，完全像實拍真桌！）
+      const linerRim = new THREE.Mesh(
+        new THREE.TorusGeometry(holeR + 0.0025, 0.0042, 8, 22, shieldArc),
+        leatherMat
+      );
+      linerRim.rotation.x = Math.PI / 2;
+      linerRim.rotation.z = -(outAngle - shieldArc / 2);
+      linerRim.position.set(p.x, TABLE_SURFACE_Y + railHeight + 0.001, p.z);
+      this.tableGroup.add(linerRim);
 
       if (isSnooker || isChinese) {
         // 司諾克／中式黑八：手工真皮袋口套環 ＋ 懸掛式編織白棉線球袋網兜 ＋ 標誌性彎曲黃銅滑球軌！
@@ -1580,94 +1708,203 @@ export class BilliardsScene3D {
     metalTrim.position.set(0, apronBottomY + 0.028, 0);
     this.tableGroup.add(metalTrim);
 
-    // 桌底重型結構支撐大樑（Under-Slate Steel/Wood Stretcher Beams）
-    for (const sz of [-apronW * 0.28, apronW * 0.28]) {
-      const beam = new THREE.Mesh(new THREE.BoxGeometry(apronL - 0.22, 0.075, 0.075), woodDarkMat);
-      beam.position.set(0, apronBottomY - 0.03, sz);
-      this.tableGroup.add(beam);
+    // 方案 3：全實體 3D 立體凸起雕花實木圍板框線 ＋ 3D 沉頭金屬庫邊螺栓飾蓋（真實高光與立體陰影！）
+    const moldH = 0.016;
+    const moldD = 0.012;
+    const longStileGeo = new THREE.BoxGeometry(apronL - 0.04, moldH, moldD);
+    const shortStileGeo = new THREE.BoxGeometry(moldD, moldH, apronW - 0.06);
+    const vertPostGeo = new THREE.BoxGeometry(0.026, apronHeight - 0.02, moldD);
+    const boltCapGeo = new THREE.CylinderGeometry(0.010, 0.011, 0.010, 14);
+    const boltRingGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.006, 14);
+    const longPanels = isSnooker ? 4 : 3;
+
+    for (const sz of [-1, 1]) {
+      const zOut = sz * (apronW / 2 + moldD * 0.35);
+      for (const dy of [apronHeight * 0.38, -apronHeight * 0.38]) {
+        const railTrim = new THREE.Mesh(longStileGeo, woodMat);
+        railTrim.position.set(0, apronCenterY + dy, zOut);
+        this.tableGroup.add(railTrim);
+      }
+      for (let i = 0; i <= longPanels; i++) {
+        const vx = -apronL * 0.46 + (apronL * 0.92 * i) / longPanels;
+        const post = new THREE.Mesh(vertPostGeo, woodMat);
+        post.position.set(vx, apronCenterY, zOut);
+        this.tableGroup.add(post);
+      }
+      // 長邊 3D 外露沉頭金屬螺栓飾蓋（對齊真實石板固定孔！）
+      for (let b = 0; b < longPanels * 2; b++) {
+        const bx = -apronL * 0.40 + (apronL * 0.80 * b) / (longPanels * 2 - 1);
+        const br = new THREE.Mesh(boltRingGeo, steelMat);
+        br.rotation.x = Math.PI / 2;
+        br.position.set(bx, apronCenterY, zOut + sz * 0.002);
+        const bc = new THREE.Mesh(boltCapGeo, castingMetalMat);
+        bc.rotation.x = Math.PI / 2;
+        bc.position.set(bx, apronCenterY, zOut + sz * 0.004);
+        this.tableGroup.add(br, bc);
+      }
     }
 
-    // 美式九號球專屬：底庫下方回球集球口（Ball Return Collector Box）
+    for (const sx of [-1, 1]) {
+      const xOut = sx * (apronL / 2 + moldD * 0.35);
+      for (const dy of [apronHeight * 0.38, -apronHeight * 0.38]) {
+        const railTrim = new THREE.Mesh(shortStileGeo, woodMat);
+        railTrim.position.set(xOut, apronCenterY + dy, 0);
+        this.tableGroup.add(railTrim);
+      }
+      for (const bz of [-apronW * 0.28, apronW * 0.28]) {
+        if (isAmerican && sx > 0 && Math.abs(bz) < 0.28) continue;
+        const br = new THREE.Mesh(boltRingGeo, steelMat);
+        br.rotation.z = Math.PI / 2;
+        br.position.set(xOut + sx * 0.002, apronCenterY, bz);
+        const bc = new THREE.Mesh(boltCapGeo, castingMetalMat);
+        bc.rotation.z = Math.PI / 2;
+        bc.position.set(xOut + sx * 0.004, apronCenterY, bz);
+        this.tableGroup.add(br, bc);
+      }
+    }
+
+    // 方案 4：桌底重型黑鋼石板調平 I 型鋼副車架 ＋ 黃銅水平墊塊（蹲低偷看桌底也是純職業工程細節！）
+    for (const sz of [-apronW * 0.28, apronW * 0.28]) {
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(apronL - 0.22, 0.068, 0.056), steelMat);
+      beam.position.set(0, apronBottomY - 0.026, sz);
+      this.tableGroup.add(beam);
+    }
+    for (const sx of [-apronL * 0.30, 0, apronL * 0.30]) {
+      const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.058, apronW * 0.62), steelMat);
+      crossBeam.position.set(sx, apronBottomY - 0.024, 0);
+      this.tableGroup.add(crossBeam);
+      for (const sz of [-apronW * 0.28, apronW * 0.28]) {
+        const wedge = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.014, 0.036), trimAccentMat);
+        wedge.position.set(sx, apronBottomY + 0.006, sz);
+        this.tableGroup.add(wedge);
+      }
+    }
+
+    // 美式九號球專屬：底庫可視開放式「真皮內襯回球集球槽（Visible Ball Return Tray — 打進的球會整齊排在這裡看得到！）」
     if (isAmerican) {
-      const retBox = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.13, 0.44), leatherMat);
-      retBox.position.set(apronL / 2 + 0.01, apronBottomY + 0.072, 0);
-      const retFrame = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.145, 0.465), castingMetalMat);
-      retFrame.position.set(apronL / 2 + 0.058, apronBottomY + 0.072, 0);
-      const retHole = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.095, 0.39), holeMat);
-      retHole.position.set(apronL / 2 + 0.062, apronBottomY + 0.072, 0);
-      this.tableGroup.add(retBox, retFrame, retHole);
+      const trayX = apronL / 2 + 0.042;
+      const trayY = apronBottomY + 0.064;
+      const retHousing = new THREE.Mesh(new THREE.BoxGeometry(0.125, 0.132, 0.56), leatherMat);
+      retHousing.position.set(apronL / 2 - 0.002, trayY, 0);
+      const retBezel = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.148, 0.585), castingMetalMat);
+      retBezel.position.set(trayX, trayY, 0);
+      const retVoid = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.092, 0.505), holeMat);
+      retVoid.position.set(trayX - 0.004, trayY + 0.005, 0);
+      // 下方真皮接球托盤與前擋唇（球體穩穩停在上面，從底庫與側面一眼可見！）
+      const retTrayFloor = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.016, 0.52), leatherMat);
+      retTrayFloor.position.set(trayX + 0.024, trayY - 0.045, 0);
+      const retLip = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.024, 0.535), castingMetalMat);
+      retLip.position.set(trayX + 0.068, trayY - 0.034, 0);
+      // 桌底內部隱藏式雙條回球集球導槽（Ball Return Gullies）
+      for (const gz of [-0.14, 0.14]) {
+        const gully = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, apronL * 0.78, 12), steelMat);
+        gully.rotation.z = Math.PI / 2 - 0.035;
+        gully.position.set(0.04, apronBottomY - 0.018, gz);
+        this.tableGroup.add(gully);
+      }
+      this.tableGroup.add(retHousing, retBezel, retVoid, retTrayFloor, retLip);
     }
 
     // =========================================================================
-    // 三種模式專屬職業級桌腳架構（讓三張球桌一眼就能分辨！）
+    // 方案 3：三種模式專屬旗艦級實體底座架構（Gold Crown 弧形拱門 / 喬氏八角雕花托架 / 司諾克車床腳＋側掛架桿器！）
     // =========================================================================
     const legTopY = apronBottomY + 0.004;
 
     if (isAmerican) {
-      // 【美式九號球 — Brunswick Gold Crown 標誌性雙柱拱門大底座（Twin Pedestal Bridges）】
+      // 【美式九號球 — Brunswick Gold Crown VI 標誌性流線弧形拱門雙柱底座（Sculpted Sweeping Arch Pedestals）】
       const pedestalXs = [-halfL * 0.57, halfL * 0.57];
-      const pedSpanZ = apronW * 0.84;
+      const pedSpanZ = apronW * 0.86;
+      const halfSpan = pedSpanZ * 0.5;
+
+      // 用 ExtrudeGeometry 精雕真實平滑流線拱門側面輪廓（從厚實底梁優雅內弧上揚至石板托樑！）
+      const archShape = new THREE.Shape();
+      archShape.moveTo(-halfSpan, 0.042);
+      archShape.lineTo( halfSpan, 0.042);
+      archShape.lineTo( halfSpan * 0.94, 0.135);
+      archShape.quadraticCurveTo(halfSpan * 0.78, legTopY * 0.54, halfSpan * 0.84, legTopY);
+      archShape.lineTo(-halfSpan * 0.84, legTopY);
+      archShape.quadraticCurveTo(-halfSpan * 0.78, legTopY * 0.54, -halfSpan * 0.94, 0.135);
+      archShape.closePath();
+
+      // 拱門中央優雅半圓鏤空洞（真正穿透可見後方人字木地板！）
+      const archHole = new THREE.Path();
+      archHole.moveTo(-halfSpan * 0.42, 0.145);
+      archHole.lineTo( halfSpan * 0.42, 0.145);
+      archHole.lineTo( halfSpan * 0.36, legTopY * 0.62);
+      archHole.quadraticCurveTo(0, legTopY * 0.82, -halfSpan * 0.36, legTopY * 0.62);
+      archHole.closePath();
+      archShape.holes.push(archHole);
+
+      const pedArchGeo = new THREE.ExtrudeGeometry(archShape, {
+        depth: 0.17,
+        bevelEnabled: true,
+        bevelThickness: 0.012,
+        bevelSize: 0.010,
+        bevelSegments: 3
+      });
+      pedArchGeo.center();
+
+      const levDiscGeo = new THREE.CylinderGeometry(0.072, 0.086, 0.028, 24);
+      const levRingGeo = new THREE.CylinderGeometry(0.056, 0.064, 0.022, 20);
 
       for (const px of pedestalXs) {
         const ped = new THREE.Group();
         ped.position.set(px, 0, 0);
 
-        // 底部寬厚重型橫向底座大樑
-        const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.095, pedSpanZ), woodMat);
-        plinth.position.y = 0.088;
-        plinth.castShadow = true;
-        ped.add(plinth);
+        const archMesh = new THREE.Mesh(pedArchGeo, woodMat);
+        archMesh.rotation.y = Math.PI / 2;
+        archMesh.position.y = (0.042 + legTopY) * 0.5;
+        archMesh.castShadow = true;
+        archMesh.receiveShadow = true;
+        ped.add(archMesh);
 
-        // 底座側面拉絲銀鎳飾板
-        const plinthTrim = new THREE.Mesh(new THREE.BoxGeometry(0.248, 0.018, pedSpanZ - 0.04), castingMetalMat);
-        plinthTrim.position.y = 0.092;
+        // 底座下緣拉絲銀鎳飾條＋雙側直條金屬嵌線
+        const plinthTrim = new THREE.Mesh(new THREE.BoxGeometry(0.205, 0.018, pedSpanZ * 0.92), castingMetalMat);
+        plinthTrim.position.y = 0.095;
         ped.add(plinthTrim);
 
-        // 兩根微斜建築感粗壯梯形支柱（由底座向上支撐石板框）
         for (const side of [-1, 1]) {
-          const colH = legTopY - 0.11;
-          const col = new THREE.Mesh(new THREE.BoxGeometry(0.185, colH, 0.21), woodMat);
-          col.position.set(0, 0.11 + colH / 2, side * (pedSpanZ * 0.33));
-          col.rotation.x = side * 0.075;
-          col.castShadow = true;
-          ped.add(col);
+          const accent = new THREE.Mesh(new THREE.BoxGeometry(0.202, legTopY * 0.58, 0.018), castingMetalMat);
+          accent.position.set(0, 0.14 + legTopY * 0.34, side * (halfSpan * 0.64));
+          ped.add(accent);
 
-          // 支柱內側拉絲金屬直條裝飾
-          const colAccent = new THREE.Mesh(new THREE.BoxGeometry(0.192, colH * 0.78, 0.016), castingMetalMat);
-          colAccent.position.set(0, 0.11 + colH / 2, side * (pedSpanZ * 0.33));
-          ped.add(colAccent);
-
-          // 重型可調水平金屬大底腳盤
-          const levDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.084, 0.036, 22), castingMetalMat);
-          levDisc.position.set(0, 0.018, side * (pedSpanZ * 0.36));
-          const levStem = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.030, 18), woodDarkMat);
-          levStem.position.set(0, 0.042, side * (pedSpanZ * 0.36));
+          // 雙層 CNC 精密金屬調平圓盤大腳
+          const levDisc = new THREE.Mesh(levDiscGeo, castingMetalMat);
+          levDisc.position.set(0, 0.014, side * (halfSpan * 0.74));
+          const levStem = new THREE.Mesh(levRingGeo, steelMat);
+          levStem.position.set(0, 0.036, side * (halfSpan * 0.74));
           ped.add(levDisc, levStem);
         }
-
-        // 中央水平拉桿結構橫樑
-        const crossTie = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.095, pedSpanZ * 0.56), woodDarkMat);
-        crossTie.position.y = legTopY * 0.58;
-        ped.add(crossTie);
 
         this.tableGroup.add(ped);
       }
 
-      // 連接兩座大底座的中央縱向主樑（增加厚重穩定感）
-      const centerBeam = new THREE.Mesh(new THREE.BoxGeometry(halfL * 1.14, 0.085, 0.16), woodDarkMat);
-      centerBeam.position.y = legTopY * 0.58;
-      this.tableGroup.add(centerBeam);
+      // 連接兩座弧形大底座的中央重型實木＋鋼骨縱向主樑
+      const centerBeam = new THREE.Mesh(new THREE.BoxGeometry(halfL * 1.14, 0.088, 0.145), woodDarkMat);
+      centerBeam.position.y = legTopY * 0.56;
+      const centerBeamTrim = new THREE.Mesh(new THREE.BoxGeometry(halfL * 1.10, 0.016, 0.154), castingMetalMat);
+      centerBeamTrim.position.y = legTopY * 0.56;
+      this.tableGroup.add(centerBeam, centerBeamTrim);
 
     } else if (isChinese) {
-      // 【中式黑八 — 喬氏 Joy / 星牌重型 6 腳八角雕柱賽台】
+      // 【中式黑八 — 喬氏 Joy / 星牌重型 6 腳八角雕柱賽台 ＋ 桌角弧形實木雕花托架！】
       const legH = legTopY - 0.036;
       const legXs = [-halfL + 0.22, 0, halfL - 0.22];
       const legZs = [-halfW + 0.06, halfW - 0.06];
 
-      const octGeo = new THREE.CylinderGeometry(0.086, 0.066, legH, 8);
-      const capGeo = new THREE.BoxGeometry(0.185, 0.085, 0.185);
-      const waistGeo = new THREE.CylinderGeometry(0.082, 0.082, 0.032, 8);
-      const footGeo = new THREE.CylinderGeometry(0.072, 0.082, 0.036, 20);
+      const octGeo = new THREE.CylinderGeometry(0.088, 0.064, legH, 8);
+      const capGeo = new THREE.BoxGeometry(0.19, 0.085, 0.19);
+      const waistGeo = new THREE.CylinderGeometry(0.085, 0.085, 0.036, 8);
+      const footGeo = new THREE.CylinderGeometry(0.072, 0.084, 0.036, 22);
+
+      // 弧形實木桌角托架幾何（Corbel Bracket）
+      const corbelShape = new THREE.Shape();
+      corbelShape.moveTo(0, 0);
+      corbelShape.lineTo(0.14, 0);
+      corbelShape.quadraticCurveTo(0.04, -0.04, 0, -0.15);
+      corbelShape.closePath();
+      const corbelGeo = new THREE.ExtrudeGeometry(corbelShape, { depth: 0.038, bevelEnabled: true, bevelSize: 0.004, bevelThickness: 0.004 });
+      corbelGeo.center();
 
       for (const lx of legXs) {
         for (const lz of legZs) {
@@ -1693,12 +1930,19 @@ export class BilliardsScene3D {
           foot.position.y = 0.018;
           g.add(foot);
 
+          // 朝向球桌內側的經典中式雕花實木弧形托架
+          const dirX = lx === 0 ? 1 : -Math.sign(lx);
+          const corbel = new THREE.Mesh(corbelGeo, woodMat);
+          corbel.position.set(dirX * 0.13, legTopY - 0.075, 0);
+          if (dirX < 0) corbel.rotation.y = Math.PI;
+          g.add(corbel);
+
           this.tableGroup.add(g);
         }
       }
 
     } else {
-      // 【司諾克 — Riley Aristocrat / 星牌 WST 古典車床直條溝槽大腳（6紅6腳 / 15紅12呎真8腳！）】
+      // 【司諾克 — Riley Aristocrat / 星牌 WST 古典車床直條溝槽大腳 ＋ 桌側實心黃銅架桿器掛鉤與備用架桿器！】
       const legH = legTopY - 0.036;
       const lathePts = [
         new THREE.Vector2(0.058, 0),
@@ -1757,7 +2001,33 @@ export class BilliardsScene3D {
           this.tableGroup.add(g);
         }
       }
+
+      // 司諾克職業賽台經典細節：桌側圍板外掛雙座實心黃銅架桿器掛鉤（Rest Hooks）＋ 懸掛備用十字黃銅架桿器！
+      const hookZ = -(apronW / 2 + 0.036);
+      const hookY = apronCenterY - 0.032;
+      for (const hx of [-0.52, 0.52]) {
+        const stem = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.042, 0.036), castingMetalMat);
+        stem.position.set(hx, hookY + 0.015, hookZ + 0.015);
+        const hook = new THREE.Mesh(new THREE.TorusGeometry(0.016, 0.0045, 8, 14, Math.PI), castingMetalMat);
+        hook.rotation.y = Math.PI / 2;
+        hook.rotation.x = Math.PI;
+        hook.position.set(hx, hookY - 0.005, hookZ);
+        this.tableGroup.add(stem, hook);
+      }
+      const spareRest = new THREE.Mesh(new THREE.CylinderGeometry(0.0075, 0.010, 1.48, 10), woodMat);
+      spareRest.rotation.z = Math.PI / 2;
+      spareRest.position.set(0, hookY - 0.010, hookZ);
+      const spareX1 = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.068, 0.012), castingMetalMat);
+      spareX1.position.set(-0.74, hookY - 0.010, hookZ);
+      spareX1.rotation.x = 0.72;
+      const spareX2 = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.068, 0.012), castingMetalMat);
+      spareX2.position.set(-0.74, hookY - 0.010, hookZ);
+      spareX2.rotation.x = -0.72;
+      this.tableGroup.add(spareRest, spareX1, spareX2);
     }
+
+    // 凍結球桌全部靜態網格矩陣（120Hz 高幀率零多餘矩陣重算！）
+    this.freezeStaticGroup(this.tableGroup);
 
     // 重建擺球區域高亮網格
     this.rebuildPlacementOverlay();
@@ -1789,20 +2059,30 @@ export class BilliardsScene3D {
     canvas.height = H;
     const ctx = canvas.getContext('2d');
 
-    // 漸層底座（中心受光較亮，四邊稍暗）
+    // 漸層底座（中心受光較亮，四邊稍暗，疊加三盞吊燈對應的柔和暖光橢圓落光！）
     const grad = ctx.createRadialGradient(W / 2, H / 2, 40, W / 2, H / 2, W * 0.62);
     grad.addColorStop(0, feltPal.feltColor);
     grad.addColorStop(1, feltPal.feltAccent);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, W, H);
 
+    // 球桌正上方三頭吊燈落於球呢的柔和橢圓暖光斑（模擬實拍賽台頂光層次！）
+    for (const lx of [W * 0.25, W * 0.50, W * 0.75]) {
+      const pool = ctx.createRadialGradient(lx, H * 0.5, 12, lx, H * 0.5, W * 0.22);
+      pool.addColorStop(0, 'rgba(255, 245, 224, 0.075)');
+      pool.addColorStop(0.55, 'rgba(255, 245, 224, 0.024)');
+      pool.addColorStop(1, 'rgba(255, 245, 224, 0)');
+      ctx.fillStyle = pool;
+      ctx.fillRect(0, 0, W, H);
+    }
+
     // 精紡球呢定向織紋（模擬職業賽台 Simonis / Strachan 呢絨手感）
-    ctx.fillStyle = 'rgba(255,255,255,0.024)';
-    for (let i = 0; i < 8500; i++) {
+    ctx.fillStyle = 'rgba(255,255,255,0.022)';
+    for (let i = 0; i < 9500; i++) {
       ctx.fillRect(Math.random() * W, Math.random() * H, 3, 1);
     }
-    ctx.fillStyle = 'rgba(0,0,0,0.028)';
-    for (let i = 0; i < 5000; i++) {
+    ctx.fillStyle = 'rgba(0,0,0,0.030)';
+    for (let i = 0; i < 5500; i++) {
       ctx.fillRect(Math.random() * W, Math.random() * H, 2, 1);
     }
 
@@ -1813,33 +2093,37 @@ export class BilliardsScene3D {
     const toU = (x) => ((x + bedL / 2) / bedL) * W;
     const toV = (z) => ((z + bedW / 2) / bedW) * H;
 
-    // 沿真實四條庫邊內側烘培懸空暗影（AO 暗邊，立體感精準貼齊庫邊鼻端！）
-    const edgeShade = 24;
+    // 沿真實四條 K-55 庫邊鼻端內側烘培雙層懸空暗影溝（Cushion Undercut AO — 實體感大爆發！）
+    const edgeShade = 30;
     const vTop = toV(-t.width / 2);
     const vBot = toV(t.width / 2);
     const uLeft = toU(-t.length / 2);
     const uRight = toU(t.length / 2);
 
     const topG = ctx.createLinearGradient(0, vTop, 0, vTop + edgeShade);
-    topG.addColorStop(0, 'rgba(0,0,0,0.44)');
+    topG.addColorStop(0, 'rgba(0,0,0,0.62)');
+    topG.addColorStop(0.32, 'rgba(0,0,0,0.26)');
     topG.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = topG;
     ctx.fillRect(uLeft, vTop, uRight - uLeft, edgeShade);
 
     const botG = ctx.createLinearGradient(0, vBot, 0, vBot - edgeShade);
-    botG.addColorStop(0, 'rgba(0,0,0,0.44)');
+    botG.addColorStop(0, 'rgba(0,0,0,0.62)');
+    botG.addColorStop(0.32, 'rgba(0,0,0,0.26)');
     botG.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = botG;
     ctx.fillRect(uLeft, vBot - edgeShade, uRight - uLeft, edgeShade);
 
     const leftG = ctx.createLinearGradient(uLeft, 0, uLeft + edgeShade, 0);
-    leftG.addColorStop(0, 'rgba(0,0,0,0.44)');
+    leftG.addColorStop(0, 'rgba(0,0,0,0.62)');
+    leftG.addColorStop(0.32, 'rgba(0,0,0,0.26)');
     leftG.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = leftG;
     ctx.fillRect(uLeft, vTop, edgeShade, vBot - vTop);
 
     const rightG = ctx.createLinearGradient(uRight, 0, uRight - edgeShade, 0);
-    rightG.addColorStop(0, 'rgba(0,0,0,0.44)');
+    rightG.addColorStop(0, 'rgba(0,0,0,0.62)');
+    rightG.addColorStop(0.32, 'rgba(0,0,0,0.26)');
     rightG.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = rightG;
     ctx.fillRect(uRight - edgeShade, vTop, edgeShade, vBot - vTop);
@@ -1924,7 +2208,7 @@ export class BilliardsScene3D {
   }
 
   /**
-   * 製作頂庫正中金屬賽事銘牌貼圖（模擬 Brunswick Gold Crown / Star / Riley 銘牌）
+   * 製作深蝕刻防過曝頂庫賽事銘牌貼圖（深黑古銅底＋精緻香檳金雕字，在電影泛光下依然字字銳利！）
    */
   createNameplateTexture(modeId) {
     const c = document.createElement('canvas');
@@ -1934,31 +2218,109 @@ export class BilliardsScene3D {
     const isAmerican = modeId === 'nineball';
 
     const bg = ctx.createLinearGradient(0, 0, 512, 128);
-    if (isAmerican) {
-      bg.addColorStop(0, '#c8d0da');
-      bg.addColorStop(0.5, '#eef2f6');
-      bg.addColorStop(1, '#9ca6b3');
-    } else {
-      bg.addColorStop(0, '#b58932');
-      bg.addColorStop(0.5, '#f2d382');
-      bg.addColorStop(1, '#9a6e22');
-    }
+    bg.addColorStop(0, '#161310');
+    bg.addColorStop(0.5, '#251f19');
+    bg.addColorStop(1, '#120f0d');
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, 512, 128);
 
-    ctx.strokeStyle = 'rgba(20, 16, 12, 0.72)';
-    ctx.lineWidth = 6;
+    const goldInk = isAmerican ? '#d6dde6' : '#e6c26c';
+    ctx.strokeStyle = goldInk;
+    ctx.lineWidth = 4;
     ctx.strokeRect(10, 10, 492, 108);
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(18, 18, 476, 92);
 
-    ctx.fillStyle = '#141210';
-    ctx.font = '800 38px Georgia, serif';
+    ctx.fillStyle = goldInk;
+    ctx.font = '800 34px Georgia, serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const title = isAmerican ? 'GOLD CROWN · PRO' : (modeId === 'eightball' ? 'CHAMPIONSHIP · 8' : 'ARISTOCRAT · WST');
+    const title = isAmerican ? 'GOLD CROWN VI · PRO' : (modeId === 'eightball' ? 'XINGPAI · JOY 8-BALL' : 'RILEY ARISTOCRAT · WST');
     ctx.fillText(title, 256, 66);
 
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  /**
+   * 製作手縫車線牛皮袋口護擋貼圖（中式黑八／司諾克含精緻雙行米白車縫線；美式九球為霧黑微壓紋橡膠）
+   */
+  createStitchedLeatherTexture(isAmerican = false) {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = isAmerican ? '#15171b' : '#311a11';
+    ctx.fillRect(0, 0, 256, 128);
+    for (let i = 0; i < 650; i++) {
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.16)' : 'rgba(255,210,170,0.04)';
+      ctx.fillRect(Math.random() * 256, Math.random() * 128, 3, 2);
+    }
+    if (!isAmerican) {
+      // 手工鞍縫米白棉線雙行車縫線（Hand-Stitched Saddle Seam）
+      ctx.strokeStyle = 'rgba(226, 212, 184, 0.72)';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([7, 5]);
+      for (const y of [16, 112]) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(256, y);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    return tex;
+  }
+
+  /**
+   * 製作真珠貝虹彩菱形瞄點貼圖（Mother-of-Pearl Iridescent Inlay）
+   */
+  createPearlSightTexture() {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d');
+    const g = ctx.createLinearGradient(0, 0, 64, 64);
+    g.addColorStop(0, '#f5efe2');
+    g.addColorStop(0.38, '#d9ecea');
+    g.addColorStop(0.68, '#f3e1e8');
+    g.addColorStop(1, '#ece3ce');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  /**
+   * 製作真實切線空間球呢織紋法線貼圖（Tangent-Space Worsted Nap Normal Map）
+   */
+  createFeltNormalTexture() {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext('2d');
+    const img = ctx.createImageData(256, 256);
+    const d = img.data;
+    for (let y = 0; y < 256; y++) {
+      for (let x = 0; x < 256; x++) {
+        const idx = (y * 256 + x) * 4;
+        const weaveX = Math.sin(x * 1.4 + y * 0.35) * 14 + (Math.random() - 0.5) * 20;
+        const weaveY = Math.cos(y * 1.8) * 18 + (Math.random() - 0.5) * 22;
+        d[idx]     = Math.max(0, Math.min(255, Math.round(128 + weaveX)));
+        d[idx + 1] = Math.max(0, Math.min(255, Math.round(128 + weaveY)));
+        d[idx + 2] = 248;
+        d[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(16, 8);
     return tex;
   }
 
@@ -2068,37 +2430,48 @@ export class BilliardsScene3D {
   }
 
   /**
-   * 製作程序化桃花心木／胡桃木實木紋理貼圖
+   * 製作高解析 1024×512 山形年輪實木紋理貼圖（Cathedral-Grain Rosewood / Mahogany + 細緻開孔木紋）
    */
   createRailWoodTexture(baseHex = '#3a2216') {
     const c = document.createElement('canvas');
-    c.width = 512;
-    c.height = 256;
+    c.width = 1024;
+    c.height = 512;
     const ctx = c.getContext('2d');
     ctx.fillStyle = baseHex;
-    ctx.fillRect(0, 0, 512, 256);
+    ctx.fillRect(0, 0, 1024, 512);
 
-    // 流暢木纖維條紋
-    for (let y = 0; y < 256; y += 2) {
-      const wave = Math.sin(y * 0.09) * 0.5 + 0.5;
-      ctx.fillStyle = wave > 0.5
-        ? `rgba(255, 200, 140, ${(wave - 0.5) * 0.14})`
-        : `rgba(0, 0, 0, ${(0.5 - wave) * 0.24})`;
-      ctx.fillRect(0, y, 512, 2);
+    // 多重諧波有機山形年輪木紋（告別死板直線條紋！）
+    for (let y = 0; y < 512; y += 2) {
+      const n1 = Math.sin(y * 0.055) * 0.5 + 0.5;
+      const n2 = Math.sin(y * 0.19 + 1.3) * 0.5 + 0.5;
+      const mix = n1 * 0.65 + n2 * 0.35;
+      ctx.fillStyle = mix > 0.52
+        ? `rgba(255, 198, 138, ${(mix - 0.52) * 0.16})`
+        : `rgba(0, 0, 0, ${(0.52 - mix) * 0.28})`;
+      ctx.fillRect(0, y, 1024, 2);
     }
-    for (let i = 0; i < 60; i++) {
-      const y0 = Math.random() * 256;
-      ctx.strokeStyle = Math.random() > 0.45 ? 'rgba(0,0,0,0.16)' : 'rgba(255,210,160,0.08)';
-      ctx.lineWidth = 1 + Math.random() * 2.5;
+
+    // 優雅彎曲山形木紋波峰（Cathedral Arch Rings）
+    for (let i = 0; i < 110; i++) {
+      const y0 = Math.random() * 512;
+      const arch = (Math.random() - 0.5) * 44;
+      ctx.strokeStyle = i % 3 === 0 ? 'rgba(255, 206, 152, 0.085)' : 'rgba(10, 5, 2, 0.22)';
+      ctx.lineWidth = 1 + Math.random() * 2.6;
       ctx.beginPath();
       ctx.moveTo(0, y0);
-      ctx.bezierCurveTo(170, y0 + (Math.random() - 0.5) * 16, 340, y0 + (Math.random() - 0.5) * 16, 512, y0);
+      ctx.bezierCurveTo(320, y0 + arch, 680, y0 - arch * 0.7, 1024, y0);
       ctx.stroke();
+    }
+
+    // 細緻深色天然木導管毛孔（Fine Hardwood Pores）
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
+    for (let i = 0; i < 1200; i++) {
+      ctx.fillRect(Math.random() * 1024, Math.random() * 512, 8 + Math.random() * 18, 1);
     }
 
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 4;
+    tex.anisotropy = 8;
     return tex;
   }
 
@@ -2673,29 +3046,35 @@ export class BilliardsScene3D {
   }
 
   /**
-   * 同步司諾克與中式黑八各袋口編織網兜內的可視進球（讓每一顆進洞的球真的看得見躺在網袋裡！）
+   * 同步球桌可視進球：
+   * - 美式九號球：進袋彩球會一顆顆整齊排在底庫下方的「可視回球集球槽（Ball Return Tray）」裡！
+   * - 中式黑八／司諾克：進袋彩球會真實靜置於各袋口的「透明白棉線編織網兜」底部！
    */
   syncPocketNetBalls(balls) {
-    if (!this.modeId || this.modeId === 'nineball') {
-      if (this.pocketNetMeshes.size > 0) this.clearPocketNetBalls();
-      return;
-    }
+    if (!this.modeId) return;
     const geom = getTableGeometry(this.modeId);
-    const R = geom.table.ballRadius;
+    const t = geom.table;
+    const R = t.ballRadius;
+    const isAmerican = this.modeId === 'nineball';
 
-    // 整理目前每個袋口裡應該有哪些已進袋且播完墜落動畫的球
     const pocketBuckets = new Map();
+    const returnedList = [];
     const validIds = new Set();
+
     for (const b of balls) {
-      if (!b.pocketed || b.id === 0 || !b.pocketId) continue;
+      if (!b.pocketed || b.id === 0) continue;
       const liveEntry = this.ballMeshes.get(b.id);
-      if (liveEntry?.dropAnim?.active) continue; // 等墜落動畫播完再安放於網底
+      if (liveEntry?.dropAnim?.active) continue; // 等進洞墜落動畫播完再安放
       validIds.add(b.id);
-      if (!pocketBuckets.has(b.pocketId)) pocketBuckets.set(b.pocketId, []);
-      pocketBuckets.get(b.pocketId).push(b);
+      if (isAmerican) {
+        returnedList.push(b);
+      } else if (b.pocketId) {
+        if (!pocketBuckets.has(b.pocketId)) pocketBuckets.set(b.pocketId, []);
+        pocketBuckets.get(b.pocketId).push(b);
+      }
     }
 
-    // 移除已被復位（如司諾克彩球回位或新開一局）的球
+    // 移除已被復位（司諾克彩球回位、犯規 9 號復位或新開局）的球
     for (const [id, item] of this.pocketNetMeshes.entries()) {
       if (!validIds.has(id)) {
         this.pocketNetBallsGroup.remove(item.mesh);
@@ -2705,27 +3084,48 @@ export class BilliardsScene3D {
       }
     }
 
-    // 將各袋內進球依序整齊堆疊在透明棉線網兜底部（最多每袋可視 6 顆避免溢出）
+    const ensureMesh = (b) => {
+      let item = this.pocketNetMeshes.get(b.id);
+      if (!item) {
+        const tex = this.getBallTexture(b);
+        const mesh = new THREE.Mesh(
+          new THREE.SphereGeometry(R * 0.96, 20, 16),
+          new THREE.MeshPhysicalMaterial({ map: tex, roughness: 0.12, clearcoat: 0.92 })
+        );
+        this.pocketNetBallsGroup.add(mesh);
+        item = { mesh, pocketId: b.pocketId || 'tray' };
+        this.pocketNetMeshes.set(b.id, item);
+      }
+      return item.mesh;
+    };
+
+    if (isAmerican) {
+      // 美式九號球底庫可視回球集球槽：橫向整齊排列（每顆球號碼清晰朝外！）
+      const borderW = 0.156;
+      const apronL = (t.length + borderW * 2) - 0.076;
+      const apronBottomY = TABLE_SURFACE_Y - 0.034 - 0.185;
+      const trayX = apronL / 2 + 0.068;
+      const trayY = apronBottomY + 0.028 + R;
+      returnedList.sort((a, b) => a.id - b.id);
+      returnedList.slice(0, 9).forEach((b, idx) => {
+        const mesh = ensureMesh(b);
+        const z = -0.22 + idx * (R * 1.94);
+        mesh.position.set(trayX, trayY, z);
+      });
+      return;
+    }
+
+    // 中式黑八／司諾克：各袋內進球依序整齊堆疊在透明棉線網兜底部
     for (const [pocketId, list] of pocketBuckets.entries()) {
       const pk = geom.pockets.find(p => p.id === pocketId);
       if (!pk) continue;
       list.slice(0, 6).forEach((b, idx) => {
-        let item = this.pocketNetMeshes.get(b.id);
-        if (!item) {
-          const tex = this.getBallTexture(b);
-          const mesh = new THREE.Mesh(
-            new THREE.SphereGeometry(R * 0.96, 20, 16),
-            new THREE.MeshPhysicalMaterial({ map: tex, roughness: 0.14, clearcoat: 0.85 })
-          );
-          this.pocketNetBallsGroup.add(mesh);
-          item = { mesh, pocketId };
-          this.pocketNetMeshes.set(b.id, item);
-        }
+        const mesh = ensureMesh(b);
         const layer = Math.floor(idx / 3);
         const slot = idx % 3;
         const spreadR = list.length === 1 ? 0 : R * 0.72;
         const ang = (slot / 3) * Math.PI * 2 + layer * 1.05;
-        item.mesh.position.set(
+        mesh.position.set(
           pk.x + Math.cos(ang) * spreadR,
           TABLE_SURFACE_Y - 0.298 + layer * (R * 1.48),
           pk.z + Math.sin(ang) * spreadR
@@ -3440,11 +3840,19 @@ export class BilliardsScene3D {
       const prevX = m.position.x;
       const prevZ = m.position.z;
 
-      // 平滑追蹤伺服器權威 3D 位置（支援跳球騰空拋物線高度 y！）
-      const lerpAlpha = Math.min(1, clampedDt * 28);
+      // 120Hz/144Hz/240Hz 絲滑速度預測推演（在 60Hz 伺服器快照之間以真實物理速度連續推進，徹底消除高更新率螢幕微抖！）
+      if (Math.abs(entry.vx) > 0.005 || Math.abs(entry.vz) > 0.005) {
+        const halfL = mode.table.length / 2 - R;
+        const halfW = mode.table.width / 2 - R;
+        entry.targetX = Math.max(-halfL - 0.04, Math.min(halfL + 0.04, entry.targetX + entry.vx * clampedDt));
+        entry.targetZ = Math.max(-halfW - 0.04, Math.min(halfW + 0.04, entry.targetZ + entry.vz * clampedDt));
+      }
+
+      // 幀率無關指數平滑（60Hz / 120Hz / 240Hz 體感速度 100% 一致！）
+      const lerpAlpha = 1 - Math.exp(-34 * clampedDt);
       m.position.x += (entry.targetX - m.position.x) * lerpAlpha;
       m.position.z += (entry.targetZ - m.position.z) * lerpAlpha;
-      entry.currentY += ((entry.targetY || 0) - (entry.currentY || 0)) * Math.min(1, clampedDt * 32);
+      entry.currentY += ((entry.targetY || 0) - (entry.currentY || 0)) * (1 - Math.exp(-38 * clampedDt));
       m.position.y = TABLE_SURFACE_Y + R + entry.currentY;
 
       entry.shadow.position.set(m.position.x, TABLE_SURFACE_Y + 0.0012, m.position.z);

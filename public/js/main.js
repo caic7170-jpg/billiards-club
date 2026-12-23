@@ -7,6 +7,7 @@ import { UIController } from './ui.js';
 import { CUE_SKINS, getTableGeometry, clampAvatarPosition, getDefaultAvatarPose } from '/shared/constants.js';
 import { isValidCuePlacement } from '/shared/physics.js';
 import { getLowestNineBall } from '/shared/rules.js';
+import { createEmptyCareerProfile, getRankInfo } from '/shared/ranks.js';
 
 const socket = window.io();
 const sound = new SoundEngine();
@@ -32,7 +33,7 @@ let targetCycleIdx = 0;
 // 完整持久化玩家偏好設定（自動記憶於 localStorage，重開頁面一樣順手！）
 const PREFS_KEY = 'billiards_club_prefs_v2';
 const DEFAULT_PREFS = {
-  highQuality: true,
+  qualityMode: 'cinema',
   feltTheme: 'default',
   cueSkin: 'classic',
   hatStyle: 'fedora',
@@ -45,11 +46,47 @@ const DEFAULT_PREFS = {
   sfxVolume: 90,
   bgmVolume: 65,
   bgmEnabled: false,
+  refereeVoice: true,
   autoReplay: true,
   showMinimap: true,
+  showFps: true,
   showHint: true,
   playerName: ''
 };
+
+// 🏆 本地＋線上生涯戰績持久化（自動累計勝率、147 殿堂、翻袋跳球神球、殘局通關與段位稱號！）
+const CAREER_KEY = 'billiards_club_career_v1';
+function loadCareer() {
+  try {
+    const raw = localStorage.getItem(CAREER_KEY);
+    const base = createEmptyCareerProfile(prefs?.playerName || '球手 1');
+    if (!raw) return base;
+    const parsed = JSON.parse(raw);
+    return {
+      ...base,
+      ...parsed,
+      modeStats: { ...base.modeStats, ...(parsed.modeStats || {}) },
+      challengesCleared: { ...(parsed.challengesCleared || {}) }
+    };
+  } catch {
+    return createEmptyCareerProfile('球手 1');
+  }
+}
+let careerProfile = null;
+let latestLeaderboard = [];
+function saveCareerAndSync() {
+  if (!careerProfile) return;
+  try { localStorage.setItem(CAREER_KEY, JSON.stringify(careerProfile)); } catch { /* ignore */ }
+  ui.updateCareerUI(careerProfile, latestLeaderboard);
+  if (socket.connected) {
+    socket.emit('report_career', careerProfile, (res) => {
+      if (res?.ok && res.leaderboard) {
+        latestLeaderboard = res.leaderboard;
+        ui.updateCareerUI(careerProfile, latestLeaderboard);
+      }
+    });
+  }
+}
 
 function loadPrefs() {
   try {
@@ -88,10 +125,10 @@ const keysDown = new Set();
 
 function canControlCurrentTurn() {
   if (!roomState || !roomState.match) return false;
-  const cur = roomState.match.players[roomState.match.currentTurnIndex];
-  if (!cur) return false;
-  if (cur.id === mySocketId) return true;
-  // 本機雙人模式：兩個角色都由同一個 socket 控制
+  const activeId = roomState.match.activeShooterId || roomState.match.players[roomState.match.currentTurnIndex]?.id;
+  if (!activeId) return false;
+  if (activeId === mySocketId) return true;
+  // 本機雙人／本機 2v2 模式：本機夥伴皆由同一個 socket 控制
   return roomState.roomType === 'local2p';
 }
 
@@ -139,21 +176,88 @@ const ui = new UIController({
   onCreateRoom(opts) {
     ui.showHomeError('');
     sound.ensureContext();
-    if (opts.playerName) applyPrefsPatch({ playerName: opts.playerName });
-    socket.emit('create_room', opts, (res) => {
+    if (opts.playerName) {
+      applyPrefsPatch({ playerName: opts.playerName });
+      if (careerProfile) {
+        careerProfile.name = opts.playerName;
+        saveCareerAndSync();
+      }
+    }
+    const rank = getRankInfo(careerProfile);
+    socket.emit('create_room', { ...opts, rankBadge: `${rank.tier.icon} ${rank.tier.name}` }, (res) => {
       if (!res?.ok) ui.showHomeError(res?.error || '建立房間失敗');
     });
   },
   onJoinRoom(opts) {
     ui.showHomeError('');
     sound.ensureContext();
-    if (opts.playerName) applyPrefsPatch({ playerName: opts.playerName });
+    if (opts.playerName) {
+      applyPrefsPatch({ playerName: opts.playerName });
+      if (careerProfile) {
+        careerProfile.name = opts.playerName;
+        saveCareerAndSync();
+      }
+    }
     if (!opts.code || !opts.code.trim()) {
       ui.showHomeError('請先輸入 4 碼房間代碼');
       return;
     }
     socket.emit('join_room', opts, (res) => {
       if (!res?.ok) ui.showHomeError(res?.error || '加入房間失敗');
+    });
+  },
+  onOpenCareer() {
+    ui.updateCareerUI(careerProfile, latestLeaderboard);
+    if (socket.connected) {
+      socket.emit('report_career', careerProfile, (res) => {
+        if (res?.ok && res.leaderboard) {
+          latestLeaderboard = res.leaderboard;
+          ui.updateCareerUI(careerProfile, latestLeaderboard);
+        }
+      });
+    }
+  },
+  onStartChallenge(challengeId) {
+    sound.ensureContext();
+    if (roomState?.roomType === 'challenge') {
+      socket.emit('load_challenge', challengeId, (res) => {
+        if (!res?.ok && res?.error) ui.showToast(res.error);
+      });
+      return;
+    }
+    const rank = getRankInfo(careerProfile);
+    socket.emit('create_room', {
+      roomType: 'challenge',
+      challengeId,
+      playerName: prefs.playerName || ui.el.playerNameInput.value || '球手 1',
+      aimGuide: prefs.aimGuide || 'full',
+      cueSkin: prefs.cueSkin,
+      hatStyle: prefs.hatStyle,
+      colorIndex: prefs.colorIndex,
+      rankBadge: `${rank.tier.icon} ${rank.tier.name}`
+    }, (res) => {
+      if (!res?.ok && res?.error) ui.showToast(res.error);
+    });
+  },
+  onRetryChallenge() {
+    socket.emit('retry_challenge', (res) => {
+      if (!res?.ok && res?.error) ui.showToast(res.error);
+    });
+  },
+  onUseExtension() {
+    sound.ensureContext();
+    socket.emit('use_extension', (res) => {
+      if (!res?.ok && res?.error) ui.showToast(res.error);
+    });
+  },
+  onSwitchTeam() {
+    socket.emit('switch_team', (res) => {
+      if (!res?.ok && res?.error) ui.showToast(res.error);
+    });
+  },
+  onFillDoublesAI() {
+    socket.emit('fill_doubles_ai', (res) => {
+      if (!res?.ok && res?.error) ui.showToast(res.error);
     });
   },
   onLeaveRoom() {
@@ -352,11 +456,13 @@ ui.setCameraButtons(scene3d.cameraMode);
 ui.setMutedButton(false);
 
 function applyAllPrefs(syncAppearance = false) {
-  scene3d.setHighQuality(prefs.highQuality);
+  const qMode = prefs.qualityMode || (prefs.highQuality === false ? 'pro120' : 'cinema');
+  scene3d.setQualityMode(qMode);
   scene3d.setFeltTheme(prefs.feltTheme);
   scene3d.setCueSkin(prefs.cueSkin);
   sound.setSfxVolume((prefs.sfxVolume ?? 90) / 100);
   sound.setBgmVolume((prefs.bgmVolume ?? 65) / 100);
+  sound.setRefereeVoice(prefs.refereeVoice ?? true);
   if (prefs.bgmEnabled) {
     sound.ensureContext();
     sound.setBGM(true);
@@ -385,8 +491,10 @@ function applyPrefsPatch(patch) {
   applyAllPrefs(appearanceChanged);
 }
 
-// 頁面啟動即自動套用玩家上次記憶的畫質、外觀、靈敏度與音效偏好！
+// 頁面啟動即自動套用玩家上次記憶的畫質、外觀、靈敏度與生涯資料！
+careerProfile = loadCareer();
 applyAllPrefs(false);
+ui.updateCareerUI(careerProfile, latestLeaderboard);
 
 // =========================================================================
 // Socket.IO 事件監聽
@@ -394,6 +502,7 @@ applyAllPrefs(false);
 socket.on('connect', () => {
   const wasDisconnected = mySocketId !== null && mySocketId !== socket.id;
   mySocketId = socket.id;
+  saveCareerAndSync();
   if (wasDisconnected && roomState) {
     ui.showToast('已重新連上伺服器！若房間已重啟請重新開局。');
   }
@@ -450,21 +559,45 @@ socket.on('room_state', (room) => {
     scene3d.setCalledPocket(room.match.calledPocketId || null);
 
     // 依當前擊球選手的專屬球桿皮膚切換 3D 球桿質感！
-    const curShooter = room.match.players[room.match.currentTurnIndex];
-    const shooterMember = room.members.find(m => m.id === curShooter?.id);
+    const activeShooterId = room.match.activeShooterId || room.match.players[room.match.currentTurnIndex]?.id;
+    const shooterMember = room.members.find(m => m.id === activeShooterId);
     if (shooterMember?.cueSkin) {
       scene3d.setCueSkin(shooterMember.cueSkin);
     }
 
-    // 播放回合結算音效與精彩特技徽章
+    // 播放回合結算音效、現場裁判語音播報＆酒館觀眾掌聲、特技徽章！
     if (room.match.shotCount !== prevShotCount || room.match.phase !== prevPhase) {
       if (room.match.phase === 'frame_over' && prevPhase !== 'frame_over') {
-        sound.playWinFanfare();
+        const isChamp = Boolean(room.match.isSeriesOver && (room.series?.raceTo || 1) > 1);
+        const isChCleared = room.match.challenge?.result === 'cleared';
+        const isChFailed = room.match.challenge?.result === 'failed';
+        if (isChFailed) {
+          sound.playFoulTone();
+          sound.speakReferee('挑戰失敗，再試一次！');
+        } else if (isChamp || isChCleared) {
+          sound.playChallengeClear();
+          sound.playAudienceApplause(true);
+          sound.speakReferee(isChamp ? `恭喜 ${room.series.championName} 奪得錦標賽總冠軍！` : '關卡完美通關，太精彩了！');
+        } else {
+          sound.playWinFanfare();
+          sound.playAudienceApplause(true);
+          const winP = room.match.players.find(p => p.id === room.match.winnerId);
+          if (winP) sound.speakReferee(`${winP.name} 拿下本局！`);
+        }
       } else if (room.match.lastEventType === 'foul' && prevEventType !== 'foul') {
         sound.playFoulTone();
+        if (room.match.lastEvent?.includes('超時')) sound.speakReferee('超時犯規！');
+        else if (room.match.modeId.startsWith('snooker')) sound.speakReferee('犯規！');
       }
       if (room.match.shotCount !== prevShotCount && room.match.lastShotBadge) {
         ui.showShotBadge(room.match.lastShotBadge);
+        const bTxt = room.match.lastShotBadge.text || '';
+        if (bTxt.includes('破百') || bTxt.includes('黃金開球') || bTxt.includes('跳球') || bTxt.includes('翻袋')) {
+          sound.playAudienceApplause(true);
+          sound.speakReferee(bTxt.replace(/[^\u4e00-\u9fa5a-zA-Z0-9！! ]/g, ''));
+        } else if (bTxt.includes('破 50') || bTxt.includes('連進')) {
+          sound.playAudienceApplause(false);
+        }
       }
     }
 
@@ -630,6 +763,96 @@ socket.on('avatar_taunt', ({ id, name, tauntId, label }) => {
   if (!isSelf) {
     ui.showToast(`${name}：${label}`);
   }
+});
+
+// 🔥 限時出桿計時器即時倒數 ＋ 最後 5 秒心跳聲效
+socket.on('shot_clock', (clock) => {
+  if (roomState) roomState.shotClock = clock;
+  const active = Boolean(roomState?.match && roomState.match.phase !== 'frame_over');
+  ui.updateShotClock(clock, canControlCurrentTurn() && active);
+  if (clock?.enabled && !clock.paused && clock.remainingSec > 0) {
+    if (clock.remainingSec <= 5) {
+      sound.playClockTick(true);
+    } else if (clock.remainingSec <= 10) {
+      sound.playClockTick(false);
+    }
+  }
+});
+
+socket.on('shot_clock_extension', ({ name, addedSec }) => {
+  sound.playExtensionChime();
+  sound.speakReferee(`${name} 使用加時，延長 ${addedSec} 秒！`);
+  ui.showToast(`⏱ ${name} 啟動加時特權！+${addedSec} 秒！`);
+});
+
+// 🏆 接收伺服器單桿生涯遙測並自動升級個人生涯戰績、147 殿堂、特技統計與段位徽章！
+socket.on('career_shot', (ev) => {
+  if (!ev || !careerProfile) return;
+  const prevRankId = getRankInfo(careerProfile).tier.id;
+  const isMyShot = ev.shooterId === mySocketId;
+
+  if (isMyShot) {
+    careerProfile.totalShots += 1;
+    if (ev.madePot) careerProfile.totalPots += 1;
+    if (ev.potStreak > (careerProfile.bestStreak || 0)) careerProfile.bestStreak = ev.potStreak;
+    if (ev.isBank) careerProfile.bankShots += 1;
+    if (ev.isJump) careerProfile.jumpShots += 1;
+    if (ev.isMasse) careerProfile.masseShots += 1;
+    if (ev.isEscape) careerProfile.snookerEscapes += 1;
+    if (ev.snookerBreak > (careerProfile.bestSnookerBreak || 0)) {
+      careerProfile.bestSnookerBreak = ev.snookerBreak;
+    }
+    if (ev.snookerBreak >= 100 && ev.madePot && ev.snookerBreak - 7 < 100) {
+      careerProfile.centuryBreaks += 1;
+    }
+    if (ev.snookerBreak >= 147 && ev.madePot) {
+      careerProfile.max147Count += 1;
+    }
+    if (ev.clearTable) careerProfile.clearTables += 1;
+  }
+
+  // 殘局挑戰過關記錄
+  if (ev.roomType === 'challenge' && ev.challengeResult === 'cleared' && ev.challengeId) {
+    const prev = careerProfile.challengesCleared[ev.challengeId];
+    if (!prev || ev.challengeShots < prev.bestShots) {
+      careerProfile.challengesCleared[ev.challengeId] = {
+        bestShots: ev.challengeShots,
+        clearedAt: Date.now()
+      };
+    }
+  }
+
+  // 正式對戰勝負結算（排除單人練習與殘局挑戰）
+  if (ev.frameOver && ev.roomType !== 'solo' && ev.roomType !== 'challenge' && roomState?.match) {
+    const mySlot = roomState.match.players.find(p =>
+      p.id === mySocketId || (p.roster && p.roster.some(r => r.id === mySocketId))
+    );
+    if (mySlot && ev.winnerId) {
+      const won = ev.winnerId === mySlot.id;
+      careerProfile.matchesPlayed += 1;
+      if (won) {
+        careerProfile.wins += 1;
+        if (ev.doubles) careerProfile.doublesWins += 1;
+      } else {
+        careerProfile.losses += 1;
+      }
+      const mKey = ev.modeId || 'nineball';
+      if (!careerProfile.modeStats[mKey]) careerProfile.modeStats[mKey] = { played: 0, wins: 0 };
+      careerProfile.modeStats[mKey].played += 1;
+      if (won) careerProfile.modeStats[mKey].wins += 1;
+      if (won && (roomState.series?.raceTo || 1) > 1 && ((roomState.series?.scores?.[mySlot.id] || 0) + 1) >= roomState.series.raceTo) {
+        careerProfile.raceTrophies += 1;
+      }
+    }
+  }
+
+  const nextRank = getRankInfo(careerProfile);
+  if (nextRank.tier.id !== prevRankId) {
+    sound.playChallengeClear();
+    sound.speakReferee(`恭喜晉升全新段位：${nextRank.tier.name}！`);
+    ui.showToast(`🎉 段位晉升！解鎖【${nextRank.tier.icon} ${nextRank.tier.name}】稱號！`);
+  }
+  saveCareerAndSync();
 });
 
 // =========================================================================
@@ -939,6 +1162,8 @@ window.addEventListener('keydown', (e) => {
   } else if (e.code === 'KeyB' && canControlCurrentTurn() && (roomState?.match?.ballInHand || roomState?.roomType === 'solo')) {
     const nextPlacing = roomState.match.phase !== 'placing';
     socket.emit('set_placing_mode', nextPlacing);
+  } else if (e.code === 'KeyR' && roomState?.roomType === 'challenge' && roomState?.status === 'playing') {
+    socket.emit('retry_challenge');
   } else if (e.code === 'KeyN' && canShootNow()) {
     cycleLegalTarget();
   } else if (e.code === 'KeyX' && roomState?.status === 'playing') {
@@ -1032,11 +1257,22 @@ window.addEventListener('resize', () => scene3d.resize());
 // 主更新循環（60fps+ 渲染與鍵盤連按微調）
 // =========================================================================
 let lastTime = performance.now();
+let fpsFrames = 0;
+let fpsSampleStart = performance.now();
 
 function animate(now) {
   requestAnimationFrame(animate);
   const dt = Math.min((now - lastTime) / 1000, 0.05);
   lastTime = now;
+
+  // 即時 FPS 幀率量測（每 350ms 平滑更新，自動對應螢幕 60Hz / 120Hz / 144Hz / 240Hz！）
+  fpsFrames += 1;
+  const fpsElapsed = now - fpsSampleStart;
+  if (fpsElapsed >= 350) {
+    ui.setFpsBadge((fpsFrames * 1000) / fpsElapsed);
+    fpsFrames = 0;
+    fpsSampleStart = now;
+  }
 
   // 自由走動觀察模式：WASD 繞著球桌走動、C 鍵彎腰低頭看球路
   if (roomState?.status === 'playing' && preferredCameraMode === 'walk') {
@@ -1188,7 +1424,7 @@ function animate(now) {
       hoverPlacePos: placing ? hoverPlacePos : null,
       avatarContext: {
         viewerId: mySocketId,
-        shooterId: currentShooter?.id || null,
+        shooterId: roomState.match.activeShooterId || currentShooter?.id || null,
         winnerId: roomState.match.winnerId || null,
         phase: roomState.match.phase,
         shooterAimAngle: displayAim.angle,

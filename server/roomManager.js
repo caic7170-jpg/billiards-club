@@ -15,6 +15,7 @@ import {
   applyCueShot,
   areBallsMoving,
   advanceFrame,
+  findAvailableSpot,
   isValidCuePlacement
 } from '../shared/physics.js';
 import {
@@ -25,6 +26,17 @@ import {
   getSnookerTelemetry,
   isPlayerOnEightBall
 } from '../shared/rules.js';
+import {
+  CHALLENGES,
+  buildChallengeMatchState,
+  evaluateChallengeShot,
+  getChallengeById
+} from '../shared/challenges.js';
+import {
+  AI_LEGEND_PROFILES,
+  computeCareerPoints,
+  getRankInfo
+} from '../shared/ranks.js';
 import {
   AI_LEVELS,
   chooseAICuePlacement,
@@ -56,21 +68,76 @@ export class RoomManager {
     this.io = io;
     this.rooms = new Map();
     this.socketToRoom = new Map();
+    this.leaderboard = new Map();
+    for (const legend of AI_LEGEND_PROFILES) {
+      this.leaderboard.set(legend.id, { ...legend, rank: getRankInfo(legend.points) });
+    }
+  }
+
+  /**
+   * 線上同步玩家生涯數據至俱樂部即時排行榜（並更新房內段位徽章）
+   */
+  reportCareerProfile(socket, profile = {}) {
+    if (!profile || typeof profile !== 'object') return { ok: false };
+    const name = sanitizeName(profile.name, '球手');
+    const key = `player::${name.toLowerCase()}`;
+    const pts = computeCareerPoints(profile);
+    const rank = getRankInfo(pts);
+    const entry = {
+      id: key,
+      socketId: socket.id,
+      name,
+      isAI: false,
+      wins: Math.max(0, Number(profile.wins) || 0),
+      losses: Math.max(0, Number(profile.losses) || 0),
+      totalShots: Math.max(0, Number(profile.totalShots) || 0),
+      totalPots: Math.max(0, Number(profile.totalPots) || 0),
+      bestSnookerBreak: Math.max(0, Number(profile.bestSnookerBreak) || 0),
+      clearTables: Math.max(0, Number(profile.clearTables) || 0),
+      challengesCount: Object.keys(profile.challengesCleared || {}).length,
+      points: pts,
+      rank
+    };
+    this.leaderboard.set(key, entry);
+
+    const room = this.getRoomBySocket(socket);
+    if (room) {
+      const m = room.members.find(x => x.id === socket.id);
+      if (m) {
+        m.rankBadge = `${rank.tier.icon} ${rank.tier.name}`;
+        m.rankPoints = pts;
+      }
+    }
+    return { ok: true, leaderboard: this.getLeaderboard() };
+  }
+
+  getLeaderboard() {
+    return Array.from(this.leaderboard.values())
+      .sort((a, b) => (b.points - a.points) || (b.wins - a.wins))
+      .slice(0, 24);
   }
 
   /**
    * 建立新房間
    * @param {object} socket
-   * @param {object} opts { playerName, modeId, roomType: 'online'|'solo'|'local2p', aimGuide: 'full'|'short'|'off' }
+   * @param {object} opts { playerName, modeId, roomType, aimGuide, shotClockSec, raceTo, doubles, challengeId }
    */
   createRoom(socket, opts = {}) {
     this.leaveCurrentRoom(socket);
 
     const code = generateRoomCode(this.rooms);
-    const modeId = GAME_MODES[opts.modeId] ? opts.modeId : 'nineball';
-    const roomType = ['online', 'solo', 'local2p', 'vs_ai'].includes(opts.roomType) ? opts.roomType : 'online';
+    const roomType = ['online', 'solo', 'local2p', 'vs_ai', 'challenge'].includes(opts.roomType) ? opts.roomType : 'online';
+    const challengeDef = roomType === 'challenge' ? getChallengeById(opts.challengeId) : null;
+    const modeId = challengeDef ? challengeDef.modeId : (GAME_MODES[opts.modeId] ? opts.modeId : 'nineball');
     const aiLevel = AI_LEVELS[opts.aiLevel] ? opts.aiLevel : 'pro';
     const aimGuide = ['full', 'short', 'off'].includes(opts.aimGuide) ? opts.aimGuide : 'full';
+    const shotClockSec = (roomType === 'solo' || roomType === 'challenge')
+      ? 0
+      : ([0, 30, 45].includes(Number(opts.shotClockSec)) ? Number(opts.shotClockSec) : 0);
+    const raceTo = (roomType === 'solo' || roomType === 'challenge')
+      ? 1
+      : ([1, 3, 5, 7].includes(Number(opts.raceTo)) ? Number(opts.raceTo) : 1);
+    const doubles = (roomType !== 'solo' && roomType !== 'challenge') && Boolean(opts.doubles);
     const playerName = sanitizeName(opts.playerName, '房主');
 
     const hostMember = {
@@ -78,10 +145,12 @@ export class RoomManager {
       name: playerName,
       wins: 0,
       role: 'player', // 'player' | 'spectator'
+      team: 'A',
       connected: true,
       colorIndex: Number.isInteger(opts.colorIndex) ? opts.colorIndex % 6 : 0,
       hatStyle: HAT_STYLES[opts.hatStyle] ? opts.hatStyle : 'fedora',
       cueSkin: CUE_SKINS[opts.cueSkin] ? opts.cueSkin : 'classic',
+      rankBadge: opts.rankBadge || '🥉 業餘新手',
       avatar: getDefaultAvatarPose(0, modeId)
     };
 
@@ -95,19 +164,42 @@ export class RoomManager {
         aimGuide,
         aiLevel,
         callPocket8: opts.callPocket8 !== false,
+        shotClockSec,
+        raceTo,
+        doubles,
+        challengeId: challengeDef ? challengeDef.id : null,
         maxPlayers: GAME_MODES[modeId].maxPlayers
       },
       status: 'lobby', // 'lobby' | 'playing'
       members: [hostMember],
-      arenaQueue: [socket.id], // 擂台排隊順序（8球／司諾克超過 2 人時輪換）
+      arenaQueue: [socket.id],
+      series: {
+        raceTo,
+        rackNumber: 0,
+        scores: {},
+        championKey: null,
+        championName: null,
+        breakerIndex: 0
+      },
+      shotClock: {
+        enabled: false,
+        limitSec: shotClockSec,
+        remainingSec: shotClockSec,
+        deadlineMs: 0,
+        paused: true,
+        extensionsLeft: {}
+      },
+      shotClockTimer: null,
+      lastClockBroadcastSec: -1,
       match: null,
       simTimer: null,
       aiTimers: [],
       simElapsed: 0,
       shotSummary: null,
+      lastShotParams: null,
       preShotSnapshot: null,
-      lastReplay: null, // 儲存上一桿的慢動作回放影格
-      undoStack: [], // 單人練習復位紀錄
+      lastReplay: null,
+      undoStack: [],
       aimState: {
         angle: 0,
         power: 0,
@@ -119,56 +211,111 @@ export class RoomManager {
       chat: []
     };
 
-    // 本機雙人模式自動加入第二位本機角色（共用同一個 socket 控制）
+    // 本機雙人模式（支援 1v1 或 2v2 本機四人輪流接力！）
     if (roomType === 'local2p') {
-      const p2Name = sanitizeName(opts.player2Name, '玩家 2');
-      const localP2 = {
-        id: `${socket.id}::p2`,
-        name: p2Name,
-        wins: 0,
-        role: 'player',
-        isLocalPartner: true,
-        ownerSocketId: socket.id,
-        connected: true,
-        colorIndex: (hostMember.colorIndex + 1) % 6,
-        hatStyle: 'tophat',
-        cueSkin: 'royal',
-        avatar: getDefaultAvatarPose(1, modeId)
-      };
-      room.members.push(localP2);
-      room.arenaQueue.push(localP2.id);
+      if (doubles) {
+        const names = [sanitizeName(opts.player2Name, '紅隊隊友'), '藍隊 1 號', '藍隊 2 號'];
+        const teams = ['A', 'B', 'B'];
+        const hats = ['tophat', 'flatcap', 'fedora'];
+        const cues = ['royal', 'carbon', 'snooker'];
+        for (let i = 0; i < 3; i++) {
+          const p = {
+            id: `${socket.id}::p${i + 2}`,
+            name: names[i],
+            wins: 0,
+            role: 'player',
+            team: teams[i],
+            isLocalPartner: true,
+            ownerSocketId: socket.id,
+            connected: true,
+            colorIndex: (hostMember.colorIndex + i + 1) % 6,
+            hatStyle: hats[i],
+            cueSkin: cues[i],
+            avatar: getDefaultAvatarPose(i + 1, modeId)
+          };
+          room.members.push(p);
+          room.arenaQueue.push(p.id);
+        }
+      } else {
+        const p2Name = sanitizeName(opts.player2Name, '玩家 2');
+        const localP2 = {
+          id: `${socket.id}::p2`,
+          name: p2Name,
+          wins: 0,
+          role: 'player',
+          team: 'B',
+          isLocalPartner: true,
+          ownerSocketId: socket.id,
+          connected: true,
+          colorIndex: (hostMember.colorIndex + 1) % 6,
+          hatStyle: 'tophat',
+          cueSkin: 'royal',
+          avatar: getDefaultAvatarPose(1, modeId)
+        };
+        room.members.push(localP2);
+        room.arenaQueue.push(localP2.id);
+      }
     }
 
-    // 人機對戰模式：加入指定難度的 AI 電腦選手（業餘 / 職業 / 大師 / 世界之巔）
+    // 人機對戰模式（支援 1v1 AI 或 2v2 雙打：你＋AI 隊友 vs 2 位 AI 對手！）
     if (roomType === 'vs_ai') {
       const aiDef = AI_LEVELS[aiLevel];
       const aiHat = aiLevel === 'apex' ? 'tophat' : (aiLevel === 'master' ? 'fedora' : 'flatcap');
       const aiCue = aiLevel === 'apex' ? 'royal' : (aiLevel === 'master' ? 'carbon' : 'classic');
-      const aiMember = {
-        id: `${socket.id}::ai`,
-        name: aiDef.name,
-        wins: 0,
-        role: 'player',
-        isAI: true,
-        aiLevel,
-        ownerSocketId: socket.id,
-        connected: true,
-        colorIndex: (hostMember.colorIndex + 1) % 6,
-        hatStyle: aiHat,
-        cueSkin: aiCue,
-        avatar: getDefaultAvatarPose(1, modeId)
-      };
-      room.members.push(aiMember);
-      room.arenaQueue.push(aiMember.id);
+      if (doubles) {
+        const bots = [
+          { suffix: 'ai_ally', name: `搭檔 ${aiDef.name}`, team: 'A', hat: 'fedora', cue: 'snooker', slot: 1 },
+          { suffix: 'ai_opp1', name: `對手 ${aiDef.name} 1`, team: 'B', hat: aiHat, cue: aiCue, slot: 2 },
+          { suffix: 'ai_opp2', name: `對手 ${aiDef.name} 2`, team: 'B', hat: 'flatcap', cue: 'carbon', slot: 3 }
+        ];
+        for (const b of bots) {
+          const m = {
+            id: `${socket.id}::${b.suffix}`,
+            name: b.name,
+            wins: 0,
+            role: 'player',
+            team: b.team,
+            isAI: true,
+            aiLevel,
+            ownerSocketId: socket.id,
+            connected: true,
+            colorIndex: (hostMember.colorIndex + b.slot) % 6,
+            hatStyle: b.hat,
+            cueSkin: b.cue,
+            avatar: getDefaultAvatarPose(b.slot, modeId)
+          };
+          room.members.push(m);
+          room.arenaQueue.push(m.id);
+        }
+      } else {
+        const aiMember = {
+          id: `${socket.id}::ai`,
+          name: aiDef.name,
+          wins: 0,
+          role: 'player',
+          team: 'B',
+          isAI: true,
+          aiLevel,
+          ownerSocketId: socket.id,
+          connected: true,
+          colorIndex: (hostMember.colorIndex + 1) % 6,
+          hatStyle: aiHat,
+          cueSkin: aiCue,
+          avatar: getDefaultAvatarPose(1, modeId)
+        };
+        room.members.push(aiMember);
+        room.arenaQueue.push(aiMember.id);
+      }
     }
 
     this.rooms.set(code, room);
     this.socketToRoom.set(socket.id, code);
     socket.join(code);
 
-    // 單人練習、本機雙人或人機對戰直接開局
-    if (roomType === 'solo' || roomType === 'local2p' || roomType === 'vs_ai') {
-      this.startMatchInternal(room);
+    if (roomType === 'challenge') {
+      this.startChallengeInternal(room, challengeDef.id);
+    } else if (roomType === 'solo' || roomType === 'local2p' || roomType === 'vs_ai') {
+      this.startMatchInternal(room, { resetSeries: true });
     }
 
     this.broadcastRoomState(room);
@@ -196,15 +343,19 @@ export class RoomManager {
       : 'player';
 
     const slotIdx = room.members.length;
+    const countA = room.members.filter(m => m.role === 'player' && m.team === 'A').length;
+    const countB = room.members.filter(m => m.role === 'player' && m.team === 'B').length;
     const member = {
       id: socket.id,
       name: sanitizeName(playerName, `球友${slotIdx + 1}`),
       wins: 0,
       role,
+      team: countA <= countB ? 'A' : 'B',
       connected: true,
       colorIndex: Number.isInteger(colorIndex) ? colorIndex % 6 : slotIdx % 6,
       hatStyle: HAT_STYLES[hatStyle] ? hatStyle : 'fedora',
       cueSkin: CUE_SKINS[cueSkin] ? cueSkin : 'classic',
+      rankBadge: '🥉 業餘新手',
       avatar: getDefaultAvatarPose(slotIdx, room.settings.modeId)
     };
 
@@ -236,17 +387,19 @@ export class RoomManager {
     const leaving = room.members.find(m => m.id === socket.id);
     // 移除自己與本機夥伴／AI 對手
     room.members = room.members.filter(m => m.id !== socket.id && m.ownerSocketId !== socket.id);
-    room.arenaQueue = room.arenaQueue.filter(id => id !== socket.id && id !== `${socket.id}::p2` && id !== `${socket.id}::ai`);
+    room.arenaQueue = room.arenaQueue.filter(id => room.members.some(m => m.id === id));
 
-    if (room.members.length === 0) {
+    if (room.members.length === 0 || !room.members.some(m => !m.isAI && !m.isLocalPartner)) {
       this.stopSimulation(room);
+      this.stopShotClock(room);
       this.rooms.delete(code);
       return;
     }
 
     if (room.hostId === socket.id) {
-      room.hostId = room.members[0].id;
-      this.pushSystemChat(room, `房主已轉交給 ${room.members[0].name}。`);
+      const nextHuman = room.members.find(m => !m.isAI && !m.isLocalPartner) || room.members[0];
+      room.hostId = nextHuman.id;
+      this.pushSystemChat(room, `房主已轉交給 ${nextHuman.name}。`);
     }
 
     if (leaving) {
@@ -308,12 +461,95 @@ export class RoomManager {
       room.settings.callPocket8 = patch.callPocket8;
       if (room.match) room.match.callPocket8 = patch.callPocket8;
     }
+    if ('shotClockSec' in patch && [0, 30, 45].includes(Number(patch.shotClockSec))) {
+      room.settings.shotClockSec = Number(patch.shotClockSec);
+      room.shotClock.limitSec = room.settings.shotClockSec;
+    }
+    if ('raceTo' in patch && [1, 3, 5, 7].includes(Number(patch.raceTo))) {
+      room.settings.raceTo = Number(patch.raceTo);
+      if (room.series) room.series.raceTo = room.settings.raceTo;
+    }
+    if (typeof patch.doubles === 'boolean') {
+      room.settings.doubles = patch.doubles;
+      if (!patch.doubles) {
+        // 切回單打時移除大廳補位 AI
+        room.members = room.members.filter(m => !m.isLobbyFillAI);
+        room.arenaQueue = room.arenaQueue.filter(id => room.members.some(m => m.id === id));
+      }
+    }
 
     // 若為單人練習或本機雙人，切換模式可直接開新局
     if (room.roomType !== 'online' && patch.modeId) {
-      this.startMatchInternal(room);
+      this.startMatchInternal(room, { resetSeries: true });
     }
 
+    this.broadcastRoomState(room);
+    return { ok: true };
+  }
+
+  /**
+   * 線上大廳 2v2 雙打切換隊伍（紅金隊 A ↔ 藍銀隊 B）
+   */
+  switchTeam(socket) {
+    const room = this.getRoomBySocket(socket);
+    if (!room || room.status !== 'lobby') return { ok: false, error: '只可在大廳換隊' };
+    const member = room.members.find(m => m.id === socket.id);
+    if (!member) return { ok: false };
+    member.team = member.team === 'A' ? 'B' : 'A';
+    this.broadcastRoomState(room);
+    return { ok: true };
+  }
+
+  /**
+   * 線上大廳 2v2 雙打：房主一鍵以 AI 補齊至 2v2 滿編 4 人（或再點一次清除 AI 補位）
+   */
+  fillDoublesAI(socket) {
+    const room = this.getRoomBySocket(socket);
+    if (!room || room.hostId !== socket.id || room.status !== 'lobby') {
+      return { ok: false, error: '只有房主可在大廳調整 AI 補位' };
+    }
+    const existingFill = room.members.filter(m => m.isLobbyFillAI);
+    if (existingFill.length > 0) {
+      room.members = room.members.filter(m => !m.isLobbyFillAI);
+      room.arenaQueue = room.arenaQueue.filter(id => room.members.some(m => m.id === id));
+      this.pushSystemChat(room, '已移除大廳補位 AI 隊員。');
+      this.broadcastRoomState(room);
+      return { ok: true };
+    }
+
+    room.settings.doubles = true;
+    const teamA = room.members.filter(m => m.role === 'player' && m.team === 'A');
+    const teamB = room.members.filter(m => m.role === 'player' && m.team === 'B');
+    const needed = [];
+    for (let i = teamA.length; i < 2; i++) needed.push('A');
+    for (let i = teamB.length; i < 2; i++) needed.push('B');
+    const aiLevel = room.settings.aiLevel || 'pro';
+    const aiDef = AI_LEVELS[aiLevel] || AI_LEVELS.pro;
+    const hats = ['fedora', 'tophat', 'flatcap'];
+    const cues = ['classic', 'royal', 'carbon'];
+
+    needed.forEach((team, idx) => {
+      const slot = room.members.length;
+      const bot = {
+        id: `lobby_ai::${Date.now()}_${idx}`,
+        name: `${team === 'A' ? '紅隊' : '藍隊'} ${aiDef.name}`,
+        wins: 0,
+        role: 'player',
+        team,
+        isAI: true,
+        isLobbyFillAI: true,
+        aiLevel,
+        connected: true,
+        colorIndex: slot % 6,
+        hatStyle: hats[slot % hats.length],
+        cueSkin: cues[slot % cues.length],
+        avatar: getDefaultAvatarPose(slot, room.settings.modeId)
+      };
+      room.members.push(bot);
+      room.arenaQueue.push(bot.id);
+    });
+
+    this.pushSystemChat(room, '🤖 已自動補齊 2v2 雙打陣容，隨時可以開局！');
     this.broadcastRoomState(room);
     return { ok: true };
   }
@@ -348,25 +584,92 @@ export class RoomManager {
   }
 
   /**
-   * 開始對局／下一局（房主操作）
+   * 取得目前實際該出桿的個人成員（支援 2v2 雙打輪流制與一般 1v1／多人輪流！）
    */
-  startMatch(socket) {
+  getActiveShooter(room) {
+    const match = room?.match;
+    if (!match) return null;
+    const slot = match.players[match.currentTurnIndex];
+    if (!slot) return null;
+    if (slot.roster && slot.roster.length > 0) {
+      return slot.roster[slot.activeSubIndex % slot.roster.length];
+    }
+    return slot;
+  }
+
+  /**
+   * 開始對局／下一局（房主操作；若系列賽已決出冠軍則自動開新系列賽！）
+   */
+  startMatch(socket, opts = {}) {
     const room = this.getRoomBySocket(socket);
     if (!room) return { ok: false, error: '尚未加入房間' };
     if (room.hostId !== socket.id) return { ok: false, error: '只有房主可以開始球局' };
+
+    if (room.roomType === 'challenge') {
+      this.startChallengeInternal(room, opts.challengeId || room.settings.challengeId);
+      this.broadcastRoomState(room);
+      return { ok: true };
+    }
 
     const players = room.members.filter(m => m.role === 'player');
     if (players.length === 0) {
       return { ok: false, error: '至少需要 1 位參賽者才能開局' };
     }
 
-    this.startMatchInternal(room);
+    if (room.settings.doubles && room.roomType === 'online') {
+      const teamA = players.filter(m => m.team === 'A');
+      const teamB = players.filter(m => m.team === 'B');
+      if (teamA.length === 0 || teamB.length === 0) {
+        return { ok: false, error: '2v2 雙打模式需要紅金隊 (A) 與藍銀隊 (B) 雙方至少各有 1 名選手（可點擊「🤖 AI 補齊」）！' };
+      }
+    }
+
+    const needReset = Boolean(opts.resetSeries || room.status === 'lobby' || room.series?.championKey);
+    this.startMatchInternal(room, { resetSeries: needReset });
     this.broadcastRoomState(room);
     return { ok: true };
   }
 
-  startMatchInternal(room) {
+  /**
+   * 🎯 載入或重試指定殘局挑戰關卡（18 關特技訓練）
+   */
+  startChallengeInternal(room, challengeId) {
     this.stopSimulation(room);
+    this.stopShotClock(room);
+    const ch = getChallengeById(challengeId);
+    room.settings.challengeId = ch.id;
+    room.settings.modeId = ch.modeId;
+    room.settings.shotClockSec = 0;
+    room.settings.raceTo = 1;
+    room.settings.doubles = false;
+
+    const host = room.members[0];
+    room.match = buildChallengeMatchState(ch.id, { id: host.id, name: host.name });
+    room.status = 'playing';
+    room.undoStack = [];
+    room.lastReplay = null;
+    room.aimState = { angle: 0, power: 0, spinX: 0, spinY: 0, elevation: 0, charging: false };
+  }
+
+  loadChallenge(socket, challengeId) {
+    const room = this.getRoomBySocket(socket);
+    if (!room || room.roomType !== 'challenge') return { ok: false, error: '不在殘局挑戰模式中' };
+    this.startChallengeInternal(room, challengeId);
+    this.broadcastRoomState(room);
+    return { ok: true };
+  }
+
+  retryChallenge(socket) {
+    const room = this.getRoomBySocket(socket);
+    if (!room || room.roomType !== 'challenge') return { ok: false, error: '不在殘局挑戰模式中' };
+    this.startChallengeInternal(room, room.settings.challengeId);
+    this.broadcastRoomState(room);
+    return { ok: true };
+  }
+
+  startMatchInternal(room, { resetSeries = false } = {}) {
+    this.stopSimulation(room);
+    this.stopShotClock(room);
 
     const mode = GAME_MODES[room.settings.modeId] || GAME_MODES.nineball;
     const seatPlayers = room.members.filter(m => m.role === 'player');
@@ -378,45 +681,258 @@ export class RoomManager {
       if (!room.arenaQueue.includes(p.id)) room.arenaQueue.push(p.id);
     }
 
-    // 根據模式決定本局上場玩家：
-    // - nineball (rotation): 全部參賽席（1～6人）一起輪流打
-    // - eightball / snooker (arena): 1v1 擂台制，取 queue 前 2 位（若僅 1 人則單人練習）
+    // 決定本局上場選手／2v2 雙打隊伍
     let activePlayers;
-    if (mode.multiplayerStyle === 'arena' && room.arenaQueue.length >= 2) {
-      const p1 = seatPlayers.find(p => p.id === room.arenaQueue[0]);
-      const p2 = seatPlayers.find(p => p.id === room.arenaQueue[1]);
-      activePlayers = [p1, p2].filter(Boolean);
-    } else {
-      activePlayers = room.arenaQueue
-        .map(id => seatPlayers.find(p => p.id === id))
-        .filter(Boolean);
+    let isDoublesMatch = false;
+    if (room.settings.doubles && room.roomType !== 'solo') {
+      const teamA = seatPlayers.filter(m => m.team === 'A').slice(0, 2);
+      const teamB = seatPlayers.filter(m => m.team === 'B').slice(0, 2);
+      if (teamA.length >= 1 && teamB.length >= 1) {
+        isDoublesMatch = true;
+        activePlayers = [
+          {
+            id: 'team_A',
+            name: '🔴 紅金隊 (A)',
+            team: 'A',
+            roster: teamA.map(m => ({ id: m.id, name: m.name })),
+            activeSubIndex: 0
+          },
+          {
+            id: 'team_B',
+            name: '🔵 藍銀隊 (B)',
+            team: 'B',
+            roster: teamB.map(m => ({ id: m.id, name: m.name })),
+            activeSubIndex: 0
+          }
+        ];
+      }
     }
+
+    if (!isDoublesMatch) {
+      if (mode.multiplayerStyle === 'arena' && room.arenaQueue.length >= 2) {
+        const p1 = seatPlayers.find(p => p.id === room.arenaQueue[0]);
+        const p2 = seatPlayers.find(p => p.id === room.arenaQueue[1]);
+        activePlayers = [p1, p2].filter(Boolean);
+      } else {
+        activePlayers = room.arenaQueue
+          .map(id => seatPlayers.find(p => p.id === id))
+          .filter(Boolean);
+      }
+    }
+
+    // 初始化或推進多局搶勝系列賽狀態（Race to 1 / 3 / 5 / 7）
+    const raceTo = room.roomType === 'solo' ? 1 : (room.settings.raceTo || 1);
+    if (resetSeries || !room.series || room.series.championKey || room.series.raceTo !== raceTo) {
+      const initScores = {};
+      for (const p of activePlayers) initScores[p.id] = 0;
+      room.series = {
+        raceTo,
+        rackNumber: 0,
+        scores: initScores,
+        championKey: null,
+        championName: null,
+        breakerIndex: 0
+      };
+    } else {
+      for (const p of activePlayers) {
+        if (typeof room.series.scores[p.id] !== 'number') room.series.scores[p.id] = 0;
+      }
+    }
+    room.series.rackNumber += 1;
 
     room.match = createMatchState(room.settings.modeId, activePlayers, {
       callPocket8: room.settings.callPocket8
     });
-    // 開球時預設已放好母球，直接進入 aiming 狀態，但保留 ballInHand=true 讓玩家可隨時按 B 調整開球位
+    // 保留 2v2 隊伍資訊於 match.players 上
+    if (isDoublesMatch) {
+      room.match.doubles = true;
+      room.match.players = activePlayers.map(p => ({ ...p, roster: p.roster.map(r => ({ ...r })) }));
+    } else {
+      room.match.doubles = false;
+    }
+
+    // 多局搶勝輪流開球（交替開球公平競技！）
+    const startIdx = (raceTo > 1 && activePlayers.length >= 2)
+      ? ((room.series.rackNumber - 1) % activePlayers.length)
+      : 0;
+    room.match.currentTurnIndex = startIdx;
+    room.match.isSeriesOver = false;
     room.match.phase = 'aiming';
     room.status = 'playing';
     room.undoStack = [];
     room.lastReplay = null;
     room.aimState = { angle: 0, power: 0, spinX: 0, spinY: 0, elevation: 0, charging: false };
-    room.match.lastEvent = `開局！${mode.name} — 由 ${activePlayers[0].name} 開球（可按 B 調整開球線內母球位置）。`;
+
+    // 重置本局 Shot Clock 加時次數（每方每局各 1 次 +30s 特權！）
+    const extMap = {};
+    for (const p of room.match.players) extMap[p.id] = 1;
+    room.shotClock = {
+      enabled: room.settings.shotClockSec > 0 && room.roomType !== 'solo',
+      limitSec: room.settings.shotClockSec || 0,
+      remainingSec: room.settings.shotClockSec || 0,
+      deadlineMs: 0,
+      paused: true,
+      extensionsLeft: extMap
+    };
+
+    const activeShooter = this.getActiveShooter(room);
+    const racePrefix = raceTo > 1 ? `【搶 ${raceTo} 局 · 第 ${room.series.rackNumber} 局】` : '';
+    const doublesTag = isDoublesMatch ? '👥 2v2 雙打輪流制 · ' : '';
+    room.match.lastEvent = `${racePrefix}${doublesTag}${mode.name} — 由 ${activeShooter.name} 開球（可按 B 調整開球線內母球位置）。`;
     room.match.lastEventType = 'info';
 
-    // 若本局首位輪到 AI 開球，自動排程 AI 回合
+    this.startShotClockForCurrentTurn(room);
     this.scheduleAITurnIfNeeded(room);
   }
 
   /**
-   * 檢查某 socket 是否有權控制目前回合玩家（支援本機雙人）
+   * 🔥 限時出桿計時器（Shot Clock：30s / 45s ＋ 每局 1 次 +30s 加時特權）
+   */
+  startShotClockForCurrentTurn(room) {
+    this.stopShotClock(room);
+    if (!room?.match || !room.shotClock?.enabled) return;
+    if (room.match.phase !== 'aiming' && room.match.phase !== 'placing') return;
+
+    const limit = room.shotClock.limitSec || 30;
+    room.shotClock.remainingSec = limit;
+    room.shotClock.deadlineMs = Date.now() + limit * 1000;
+    room.shotClock.paused = false;
+    room.lastClockBroadcastSec = limit;
+
+    this.emitShotClock(room);
+
+    room.shotClockTimer = setInterval(() => {
+      if (!room.match || room.shotClock.paused || (room.match.phase !== 'aiming' && room.match.phase !== 'placing')) {
+        this.stopShotClock(room);
+        return;
+      }
+      const remMs = Math.max(0, room.shotClock.deadlineMs - Date.now());
+      const remSec = Math.ceil(remMs / 1000);
+      room.shotClock.remainingSec = remSec;
+
+      if (remSec !== room.lastClockBroadcastSec) {
+        room.lastClockBroadcastSec = remSec;
+        this.emitShotClock(room);
+      }
+
+      if (remMs <= 0) {
+        this.stopShotClock(room);
+        this.handleShotClockTimeout(room);
+      }
+    }, 220);
+  }
+
+  stopShotClock(room) {
+    if (room?.shotClockTimer) {
+      clearInterval(room.shotClockTimer);
+      room.shotClockTimer = null;
+    }
+    if (room?.shotClock) {
+      room.shotClock.paused = true;
+    }
+  }
+
+  emitShotClock(room) {
+    if (!room?.shotClock) return;
+    const curSlot = room.match?.players?.[room.match.currentTurnIndex];
+    this.io.to(room.code).emit('shot_clock', {
+      enabled: room.shotClock.enabled,
+      limitSec: room.shotClock.limitSec,
+      remainingSec: room.shotClock.remainingSec,
+      paused: room.shotClock.paused,
+      activeSlotId: curSlot?.id || null,
+      extensionsLeft: room.shotClock.extensionsLeft
+    });
+  }
+
+  useExtension(socket) {
+    const room = this.getRoomBySocket(socket);
+    if (!room || !room.match || !room.shotClock?.enabled || room.shotClock.paused) {
+      return { ok: false, error: '目前沒有計時中的出桿倒數' };
+    }
+    if (!this.canControlCurrentTurn(room, socket.id)) {
+      return { ok: false, error: '只有目前擊球方可以使用加時特權' };
+    }
+    const slot = room.match.players[room.match.currentTurnIndex];
+    const left = room.shotClock.extensionsLeft[slot.id] || 0;
+    if (left <= 0) {
+      return { ok: false, error: '本局的「+30 秒加時特權」已經使用過了！' };
+    }
+
+    room.shotClock.extensionsLeft[slot.id] = left - 1;
+    room.shotClock.deadlineMs += 30000;
+    room.shotClock.remainingSec = Math.ceil((room.shotClock.deadlineMs - Date.now()) / 1000);
+    room.lastClockBroadcastSec = room.shotClock.remainingSec;
+
+    const shooter = this.getActiveShooter(room);
+    this.io.to(room.code).emit('shot_clock_extension', {
+      name: shooter?.name || slot.name,
+      addedSec: 30
+    });
+    this.emitShotClock(room);
+    return { ok: true };
+  }
+
+  handleShotClockTimeout(room) {
+    const match = room?.match;
+    if (!match || match.phase === 'simulating' || match.phase === 'frame_over') return;
+    this.clearAITimers(room);
+
+    const shooterSlot = match.players[match.currentTurnIndex];
+    const shooter = this.getActiveShooter(room);
+    const nextIdx = (match.currentTurnIndex + 1) % match.players.length;
+    const nextSlot = match.players[nextIdx];
+
+    if (match.doubles && shooterSlot?.roster?.length) {
+      shooterSlot.activeSubIndex = (shooterSlot.activeSubIndex + 1) % shooterSlot.roster.length;
+    }
+
+    if (match.modeId.startsWith('snooker')) {
+      if (nextSlot.id !== shooterSlot.id) {
+        match.scores[nextSlot.id] = (match.scores[nextSlot.id] || 0) + 4;
+      }
+      match.breaks[shooterSlot.id] = 0;
+      match.currentTurnIndex = nextIdx;
+      match.ballInHand = false;
+      match.phase = 'aiming';
+      match.lastEvent = `⏰ ${shooter.name} 出桿超時犯規！${nextSlot.name} 獲得 +4 分並輪換球權！`;
+      match.lastEventType = 'foul';
+    } else {
+      if (match.modeId === 'nineball') {
+        match.consecutiveFouls[shooterSlot.id] = (match.consecutiveFouls[shooterSlot.id] || 0) + 1;
+        if (match.players.length === 2 && match.consecutiveFouls[shooterSlot.id] >= 3) {
+          match.phase = 'frame_over';
+          match.winnerId = nextSlot.id;
+          match.loserId = shooterSlot.id;
+          match.lastEvent = `⏰ ${shooter.name} 超時達成連犯 3 次！由 ${nextSlot.name} 獲勝！🏆`;
+          match.lastEventType = 'win';
+          this.handleFrameOverSeries(room);
+          this.broadcastRoomState(room);
+          return;
+        }
+      }
+      match.currentTurnIndex = nextIdx;
+      match.ballInHand = true;
+      match.placementRestriction = 'anywhere';
+      match.phase = 'placing';
+      match.lastEvent = `⏰ ${shooter.name} 出桿超時犯規！換 ${nextSlot.name} 獲得全場自由球！`;
+      match.lastEventType = 'foul';
+    }
+
+    this.startShotClockForCurrentTurn(room);
+    this.broadcastRoomState(room);
+    this.scheduleAITurnIfNeeded(room);
+  }
+
+  /**
+   * 檢查某 socket 是否有權控制目前回合玩家（支援 2v2 雙打與本機多人）
    */
   canControlCurrentTurn(room, socketId) {
     if (!room.match) return false;
-    const currentPlayer = room.match.players[room.match.currentTurnIndex];
-    if (!currentPlayer) return false;
-    if (currentPlayer.id === socketId) return true;
-    const member = room.members.find(m => m.id === currentPlayer.id);
+    const active = this.getActiveShooter(room);
+    if (!active) return false;
+    if (active.id === socketId) return true;
+    const member = room.members.find(m => m.id === active.id);
     return Boolean(member && member.isLocalPartner && member.ownerSocketId === socketId);
   }
 
@@ -708,13 +1224,16 @@ export class RoomManager {
     if (!cue || cue.pocketed) return { ok: false, error: '母球尚未擺放' };
 
     this.clearAITimers(room);
+    this.stopShotClock(room);
     room.match.snookerFoulChoice = null;
+    room.lastShotParams = { angle: a, power: p, spinX: sx, spinY: sy, elevation: el };
 
     if (room.roomType === 'solo') {
       room.undoStack.push(structuredClone(room.match));
       if (room.undoStack.length > 15) room.undoStack.shift();
     }
 
+    const activeShooter = this.getActiveShooter(room) || room.match.players[room.match.currentTurnIndex];
     room.preShotSnapshot = capturePreShotSnapshot(room.match);
     room.shotSummary = {
       firstCueContactId: null,
@@ -731,7 +1250,7 @@ export class RoomManager {
     ];
     room.currentReplayMeta = {
       modeId: room.match.modeId,
-      shooterName: room.match.players[room.match.currentTurnIndex].name,
+      shooterName: activeShooter.name,
       angle: a
     };
 
@@ -742,7 +1261,7 @@ export class RoomManager {
     applyCueShot(cue, a, p, sx, sy, el);
 
     this.io.to(room.code).emit('shot_fired', {
-      shooterId: room.match.players[room.match.currentTurnIndex].id,
+      shooterId: activeShooter.id,
       angle: a,
       power: p,
       spinX: sx,
@@ -762,9 +1281,11 @@ export class RoomManager {
     if (!room || !room.match) return;
     if (room.match.phase === 'frame_over' || room.match.phase === 'simulating') return;
 
-    const currentPlayer = room.match.players[room.match.currentTurnIndex];
-    const member = room.members.find(m => m.id === currentPlayer?.id);
+    const currentSlot = room.match.players[room.match.currentTurnIndex];
+    const activeShooter = this.getActiveShooter(room);
+    const member = room.members.find(m => m.id === activeShooter?.id);
     if (!member || !member.isAI) return;
+    const ruleActorId = currentSlot.id; // 在規則狀態中記分/球組歸屬該隊伍或該玩家 ID
 
     const aiLevel = member.aiLevel || room.aiLevel || 'pro';
     const addTimer = (fn, ms) => {
@@ -780,24 +1301,24 @@ export class RoomManager {
       if (!room.match || room.match.phase === 'simulating' || room.match.phase === 'frame_over') return;
 
       // 司諾克犯規後，AI 智慧決定要「繼續打 / Miss 重打 / 自由球」
-      if (room.match.snookerFoulChoice && room.match.snookerFoulChoice.deciderId === member.id) {
-        const decision = chooseAISnookerFoulDecision(room.match, member.id, aiLevel);
+      if (room.match.snookerFoulChoice && room.match.snookerFoulChoice.deciderId === ruleActorId) {
+        const decision = chooseAISnookerFoulDecision(room.match, ruleActorId, aiLevel);
         this.applySnookerFoulDecisionInternal(room, decision);
         if (decision === 'replay') return; // 已交回給犯規者重打
       }
 
       // 美式九號球對手推球（Push-Out）後，AI 智慧決定「自己接打」或「讓回去給對手處理！」
-      if (room.match.nineBallPushChoice && room.match.nineBallPushChoice.deciderId === member.id) {
-        const decision = chooseAINineBallPushDecision(room.match, member.id, aiLevel);
+      if (room.match.nineBallPushChoice && room.match.nineBallPushChoice.deciderId === ruleActorId) {
+        const decision = chooseAINineBallPushDecision(room.match, ruleActorId, aiLevel);
         this.applyNineBallPushChoiceInternal(room, decision);
         if (decision === 'pass') return;
       }
 
-      const shot = computeAIShot(room.match, member.id, aiLevel);
+      const shot = computeAIShot(room.match, ruleActorId, aiLevel);
 
       // 中式黑八報袋：若打 8 號黑球則自動公開指定袋口，讓玩家看見袋口金環亮起！
       if (room.match.modeId === 'eightball' && room.match.callPocket8 &&
-          isPlayerOnEightBall(room.match, member.id) && shot.calledPocketId) {
+          isPlayerOnEightBall(room.match, ruleActorId) && shot.calledPocketId) {
         room.match.calledPocketId = shot.calledPocketId;
         this.broadcastRoomState(room);
       }
@@ -843,7 +1364,7 @@ export class RoomManager {
     if (room.match.ballInHand && (room.match.phase === 'placing' || room.match.isBreakShot)) {
       addTimer(() => {
         if (!room.match || room.match.phase === 'frame_over') return;
-        const pos = chooseAICuePlacement(room.match, member.id, aiLevel);
+        const pos = chooseAICuePlacement(room.match, ruleActorId, aiLevel);
         const cue = room.match.balls.find(b => b.id === 0);
         if (cue) {
           cue.x = pos.x;
@@ -896,8 +1417,8 @@ export class RoomManager {
       const moving = areBallsMoving(room.match.balls);
       const timedOut = room.simElapsed >= PHYSICS_PARAMS.MAX_SIM_SECONDS;
 
-      // 每 2 幀（30Hz）或停球瞬間推送狀態（含 3D 跳球高度 y 與錄製慢動作回放影格）
-      if (tickCount % 2 === 0 || !moving || timedOut) {
+      // 以全 60Hz 高頻推送平滑快照（搭配前端 120Hz/144Hz/240Hz 速度預測推演，高更新率螢幕徹底絲滑！）；慢動作重播維持 30Hz 錄製
+      if (true) {
         const snapBalls = room.match.balls.map(b => ({
           id: b.id,
           x: b.x,
@@ -912,7 +1433,7 @@ export class RoomManager {
           pocketed: b.pocketed,
           pocketId: b.pocketId
         }));
-        if (room.currentReplayFrames && room.currentReplayFrames.length < 220) {
+        if ((tickCount % 2 === 0 || !moving || timedOut) && room.currentReplayFrames && room.currentReplayFrames.length < 220) {
           room.currentReplayFrames.push(
             snapBalls.map(b => ({ id: b.id, x: b.x, y: b.y, z: b.z, pocketed: b.pocketed }))
           );
@@ -946,14 +1467,67 @@ export class RoomManager {
   finishShot(room) {
     if (!room.match) return;
 
-    resolveShot(room.match, room.shotSummary, room.preShotSnapshot);
+    const preSlotIdx = room.match.currentTurnIndex;
+    const preSlot = room.match.players[preSlotIdx];
+    const preActive = this.getActiveShooter(room) || preSlot;
+    const summary = room.shotSummary || {};
+    const shotParams = room.lastShotParams || {};
+
+    if (room.roomType === 'challenge') {
+      evaluateChallengeShot(room.match, summary, shotParams);
+    } else {
+      resolveShot(room.match, summary, room.preShotSnapshot);
+      // 👥 2v2 Scotch Doubles 輪流接力：剛剛出桿的那一隊，下一桿自動換另一位隊友上陣（就算進球連打也換隊友接棒！）
+      if (room.match.doubles && room.match.phase !== 'frame_over' && preSlot?.roster?.length > 1) {
+        preSlot.activeSubIndex = (preSlot.activeSubIndex + 1) % preSlot.roster.length;
+        if (room.match.currentTurnIndex === preSlotIdx) {
+          const nextTeammate = this.getActiveShooter(room);
+          room.match.lastEvent = `${room.match.lastEvent}（👥 隊友接力 → 輪到 ${nextTeammate.name}！）`;
+        }
+      }
+    }
+
+    // 推送單桿生涯遙測事件（給前端精確累計進球率、翻袋、跳球、弧線、解球、單桿破百與殘局通關！）
+    const objPotted = (summary.pocketedOrder || []).filter(id => id !== 0);
+    const legalPot = objPotted.length > 0 && room.match.lastEventType !== 'foul';
+    const isBank = legalPot && Boolean(summary.objectRailHits && objPotted.some(id => summary.objectRailHits.has(id)));
+    const isJump = legalPot && Boolean(summary.jumpedOver);
+    const isMasse = legalPot && (shotParams.elevation || 0) >= 0.30 && Math.abs(shotParams.spinX || 0) >= 0.25;
+    const isEscape = room.match.lastEventType !== 'foul' && summary.firstCueContactId !== null && (summary.railsTotal?.size || 0) >= 1 && !legalPot;
+    const curBreak = room.match.breaks?.[preSlot?.id] || 0;
+    const curStreak = room.match.potStreaks?.[preSlot?.id] || 0;
+
+    this.io.to(room.code).emit('career_shot', {
+      shooterId: preActive?.id,
+      slotId: preSlot?.id,
+      modeId: room.match.modeId,
+      roomType: room.roomType,
+      doubles: Boolean(room.match.doubles),
+      madePot: legalPot,
+      isBank,
+      isJump,
+      isMasse,
+      isEscape,
+      snookerBreak: curBreak,
+      potStreak: curStreak,
+      frameOver: room.match.phase === 'frame_over',
+      winnerId: room.match.winnerId,
+      challengeId: room.match.challenge?.id || null,
+      challengeResult: room.match.challenge?.result || null,
+      challengeShots: room.match.challenge?.shotsUsed || 0,
+      clearTable: room.match.phase === 'frame_over' && room.match.winnerId === preSlot?.id && (
+        (room.match.modeId === 'nineball' && curStreak >= 4) ||
+        (room.match.modeId === 'eightball' && curStreak >= 5) ||
+        (room.match.modeId.startsWith('snooker') && curBreak >= 45)
+      )
+    });
 
     // 儲存本桿慢動作重播（若為致勝球／跳球進袋／多球連進，自動推播精彩慢動作特寫！）
     if (room.currentReplayFrames && room.currentReplayFrames.length > 6) {
       room.lastReplay = {
         ...room.currentReplayMeta,
         highlight: Boolean(room.match.lastShotHighlight),
-        pottedIds: room.shotSummary.pocketedOrder.filter(id => id !== 0),
+        pottedIds: objPotted,
         frames: room.currentReplayFrames
       };
       if (room.match.lastShotHighlight) {
@@ -962,32 +1536,66 @@ export class RoomManager {
     }
     room.currentReplayFrames = null;
 
-    // 若本局結束：更新勝場統計與擂台排隊輪換
-    if (room.match.phase === 'frame_over' && room.match.winnerId) {
-      const winner = room.members.find(m => m.id === room.match.winnerId);
-      if (winner) winner.wins += 1;
-
-      const mode = GAME_MODES[room.match.modeId];
-      if (mode.multiplayerStyle === 'arena' && room.arenaQueue.length > 2 && room.match.loserId) {
-        // 擂台制：勝者留台（索引 0），敗者移至隊伍最後，下位挑戰者頂上
-        room.arenaQueue = room.arenaQueue.filter(id => id !== room.match.loserId);
-        room.arenaQueue.push(room.match.loserId);
-        // 確保勝者在首位
-        room.arenaQueue = [
-          room.match.winnerId,
-          ...room.arenaQueue.filter(id => id !== room.match.winnerId)
-        ];
-      } else if (mode.multiplayerStyle === 'rotation' && room.arenaQueue.length >= 2) {
-        // 九號球多人輪流：勝者成為下一局開球首位
-        room.arenaQueue = [
-          room.match.winnerId,
-          ...room.arenaQueue.filter(id => id !== room.match.winnerId)
-        ];
-      }
+    if (room.match.phase === 'frame_over') {
+      this.stopShotClock(room);
+      this.handleFrameOverSeries(room);
+    } else {
+      this.startShotClockForCurrentTurn(room);
     }
 
     this.broadcastRoomState(room);
     this.scheduleAITurnIfNeeded(room);
+  }
+
+  /**
+   * 結算單局勝場、2v2 全隊勝場、擂台排隊輪換，以及多局搶勝系列賽（Race to 3 / 5 / 7）奪冠判定！
+   */
+  handleFrameOverSeries(room) {
+    const match = room.match;
+    if (!match || !match.winnerId || room.roomType === 'challenge') return;
+
+    if (match.doubles) {
+      const winSlot = match.players.find(p => p.id === match.winnerId);
+      if (winSlot?.roster) {
+        for (const r of winSlot.roster) {
+          const m = room.members.find(x => x.id === r.id);
+          if (m) m.wins += 1;
+        }
+      }
+    } else {
+      const winner = room.members.find(m => m.id === match.winnerId);
+      if (winner) winner.wins += 1;
+
+      const mode = GAME_MODES[match.modeId];
+      if (mode.multiplayerStyle === 'arena' && room.arenaQueue.length > 2 && match.loserId) {
+        room.arenaQueue = room.arenaQueue.filter(id => id !== match.loserId);
+        room.arenaQueue.push(match.loserId);
+        room.arenaQueue = [
+          match.winnerId,
+          ...room.arenaQueue.filter(id => id !== match.winnerId)
+        ];
+      } else if (mode.multiplayerStyle === 'rotation' && room.arenaQueue.length >= 2) {
+        room.arenaQueue = [
+          match.winnerId,
+          ...room.arenaQueue.filter(id => id !== match.winnerId)
+        ];
+      }
+    }
+
+    if (room.series) {
+      room.series.scores[match.winnerId] = (room.series.scores[match.winnerId] || 0) + 1;
+      const winSlot = match.players.find(p => p.id === match.winnerId);
+      if (room.series.scores[match.winnerId] >= room.series.raceTo) {
+        room.series.championKey = match.winnerId;
+        room.series.championName = winSlot?.name || '冠軍';
+        match.isSeriesOver = true;
+        if (room.series.raceTo > 1) {
+          match.lastEvent = `👑 錦標賽總冠軍誕生！${room.series.championName} 率先搶下 ${room.series.raceTo} 勝奪冠！🏆`;
+        }
+      } else {
+        match.isSeriesOver = false;
+      }
+    }
   }
 
   /**
@@ -1019,11 +1627,19 @@ export class RoomManager {
       return { ok: false, error: '目前沒有進行中的球局' };
     }
 
-    const activePlayer = room.match.players.find(p => p.id === socket.id)
-      || (room.roomType === 'local2p' ? room.match.players[room.match.currentTurnIndex] : null);
+    const activePlayer = room.match.players.find(p =>
+      p.id === socket.id || (p.roster && p.roster.some(r => r.id === socket.id))
+    ) || (room.roomType === 'local2p' ? room.match.players[room.match.currentTurnIndex] : null);
     if (!activePlayer) return { ok: false, error: '只有場上參賽者可以認輸' };
 
     this.stopSimulation(room);
+    this.stopShotClock(room);
+
+    if (room.roomType === 'challenge') {
+      this.startChallengeInternal(room, room.settings.challengeId);
+      this.broadcastRoomState(room);
+      return { ok: true };
+    }
 
     if (room.match.players.length === 1) {
       this.startMatchInternal(room);
@@ -1038,18 +1654,7 @@ export class RoomManager {
     room.match.lastEvent = `${activePlayer.name} 選擇認輸本局，由 ${opponent.name} 獲勝！🏆`;
     room.match.lastEventType = 'win';
 
-    const winnerMember = room.members.find(m => m.id === opponent.id);
-    if (winnerMember) winnerMember.wins += 1;
-
-    const mode = GAME_MODES[room.match.modeId];
-    if (mode.multiplayerStyle === 'arena' && room.arenaQueue.length > 2) {
-      room.arenaQueue = [
-        opponent.id,
-        ...room.arenaQueue.filter(id => id !== opponent.id && id !== activePlayer.id),
-        activePlayer.id
-      ];
-    }
-
+    this.handleFrameOverSeries(room);
     this.broadcastRoomState(room);
     return { ok: true };
   }
@@ -1062,6 +1667,7 @@ export class RoomManager {
     if (!room) return { ok: false };
     if (room.hostId !== socket.id) return { ok: false, error: '只有房主可以返回大廳' };
     this.stopSimulation(room);
+    this.stopShotClock(room);
     room.status = 'lobby';
     room.match = null;
     this.broadcastRoomState(room);
@@ -1202,23 +1808,36 @@ export class RoomManager {
   }
 
   serializeRoom(room) {
+    const activeShooter = room.match ? this.getActiveShooter(room) : null;
     return {
       code: room.code,
       roomType: room.roomType,
       hostId: room.hostId,
       settings: room.settings,
       status: room.status,
+      series: room.series,
+      shotClock: room.shotClock ? {
+        enabled: room.shotClock.enabled,
+        limitSec: room.shotClock.limitSec,
+        remainingSec: room.shotClock.remainingSec,
+        paused: room.shotClock.paused,
+        activeSlotId: room.match?.players?.[room.match.currentTurnIndex]?.id || null,
+        extensionsLeft: room.shotClock.extensionsLeft
+      } : null,
       members: room.members.map(m => ({
         id: m.id,
         name: m.name,
         wins: m.wins,
         role: m.role,
+        team: m.team || 'A',
+        rankBadge: m.rankBadge || '',
         colorIndex: m.colorIndex ?? 0,
         hatStyle: m.hatStyle || 'fedora',
         cueSkin: m.cueSkin || 'classic',
         avatar: m.avatar || getDefaultAvatarPose(m.colorIndex ?? 0, room.settings.modeId),
         isLocalPartner: Boolean(m.isLocalPartner),
         isAI: Boolean(m.isAI),
+        isLobbyFillAI: Boolean(m.isLobbyFillAI),
         aiLevel: m.aiLevel || null
       })),
       arenaQueue: room.arenaQueue,
@@ -1227,12 +1846,16 @@ export class RoomManager {
       match: room.match
         ? {
             ...room.match,
-            snookerPreFoulSnapshot: undefined, // 不需要傳龐大歷史球陣列給前端
+            activeShooterId: activeShooter?.id || null,
+            activeShooterName: activeShooter?.name || '',
+            snookerPreFoulSnapshot: undefined,
             onEightBall: room.match.modeId === 'eightball'
               ? isPlayerOnEightBall(room.match, room.match.players[room.match.currentTurnIndex]?.id)
               : false,
             snookerTelemetry: getSnookerTelemetry(room.match),
-            targetHint: getTargetHint(room.match)
+            targetHint: room.match.challenge
+              ? `🎯 關卡目標（剩 ${Math.max(0, room.match.challenge.maxShots - room.match.challenge.shotsUsed)} / ${room.match.challenge.maxShots} 桿）：${room.match.challenge.description}`
+              : getTargetHint(room.match)
           }
         : null,
       chat: room.chat.slice(-20)

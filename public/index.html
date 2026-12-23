@@ -26,10 +26,14 @@
       <div class="brand-header">
         <div class="brand-top-row">
           <div class="brand-badge">🎱 PURE BILLIARDS CLUB</div>
-          <button id="btn-home-settings" class="tool-btn gold-pill" type="button" title="開啟畫質、靈敏度與音效設定">⚙️ 遊戲設定</button>
+          <div class="brand-actions">
+            <button id="btn-home-career" class="tool-btn gold-pill" type="button" title="查看生涯勝率、147 殿堂、段位徽章與俱樂部排行">🏆 生涯與排行</button>
+            <button id="btn-home-challenges" class="tool-btn accent" type="button" title="挑戰 18 關經典殘局與特技球關卡">🎯 殘局挑戰 (18關)</button>
+            <button id="btn-home-settings" class="tool-btn" type="button" title="開啟畫質、靈敏度與音效設定">⚙️ 設定</button>
+          </div>
         </div>
         <h1>3D 多人撞球俱樂部</h1>
-        <p class="subtitle">美式九號球 · 中式黑八 · 司諾克（6紅／15紅）｜即時連線對戰</p>
+        <p class="subtitle">美式九號球 · 中式黑八 · 司諾克 · 2v2 雙打 · 多局搶勝 · 18 關特技挑戰</p>
       </div>
 
       <div class="home-grid">
@@ -111,6 +115,33 @@
             </div>
           </div>
 
+          <div class="custom-row">
+            <div class="field-row compact">
+              <label for="race-to-select">🏆 賽制局數</label>
+              <select id="race-to-select">
+                <option value="1" selected>單局決勝</option>
+                <option value="3">搶 3 局錦標賽</option>
+                <option value="5">搶 5 局大師賽</option>
+                <option value="7">搶 7 局世錦賽</option>
+              </select>
+            </div>
+            <div class="field-row compact">
+              <label for="shot-clock-select">🔥 限時出桿</label>
+              <select id="shot-clock-select">
+                <option value="0" selected>無限制</option>
+                <option value="30">30 秒 (+加時)</option>
+                <option value="45">45 秒 (+加時)</option>
+              </select>
+            </div>
+            <div class="field-row compact">
+              <label for="doubles-select">👥 對戰編制</label>
+              <select id="doubles-select">
+                <option value="0" selected>標準單打／輪流</option>
+                <option value="1">2v2 雙打輪流制</option>
+              </select>
+            </div>
+          </div>
+
           <label class="check-row">
             <input id="call-pocket-check" type="checkbox" checked />
             <span>中式黑八啟用「打黑八指定報袋（Call Pocket）」職業規則</span>
@@ -144,12 +175,15 @@
           </div>
 
           <div class="action-box secondary">
-            <h3>🎯 自由練習 / 本機雙人</h3>
+            <h3>🎯 練習・殘局特技・本機對戰</h3>
             <div class="solo-btns">
-              <button id="btn-start-solo" class="btn btn-ghost">單人練習（可復位上一桿）</button>
+              <div class="btn-pair">
+                <button id="btn-start-solo" class="btn btn-ghost">單人自由練習</button>
+                <button id="btn-open-challenges-card" class="btn btn-accent">🎯 18 關殘局挑戰</button>
+              </div>
               <div id="player2-row" class="local2p-group">
                 <input id="player2-name-input" type="text" maxlength="14" placeholder="玩家 2 暱稱" value="球手 2" />
-                <button id="btn-start-local2p" class="btn btn-ghost">本機雙人輪流</button>
+                <button id="btn-start-local2p" class="btn btn-ghost">本機輪流對戰</button>
               </div>
             </div>
           </div>
@@ -177,22 +211,48 @@
       </div>
 
       <div class="lobby-settings">
-        <div class="field-row compact">
-          <label for="lobby-mode-select">比賽模式</label>
-          <select id="lobby-mode-select">
-            <option value="nineball">美式九號球（2–6 人輪流）</option>
-            <option value="eightball">中式黑八（1v1 擂台輪換）</option>
-            <option value="snooker6">司諾克 6 紅球（1v1 擂台）</option>
-            <option value="snooker15">司諾克 15 紅球（標準大桌）</option>
-          </select>
-        </div>
-        <div class="field-row compact">
-          <label for="lobby-aim-select">瞄準輔助線</label>
-          <select id="lobby-aim-select">
-            <option value="full">完整輔助線</option>
-            <option value="short">短輔助線</option>
-            <option value="off">關閉輔助線</option>
-          </select>
+        <div class="lobby-settings-grid">
+          <div class="field-row compact">
+            <label for="lobby-mode-select">比賽模式</label>
+            <select id="lobby-mode-select">
+              <option value="nineball">美式九號球（2–6 人輪流）</option>
+              <option value="eightball">中式黑八（1v1 擂台輪換）</option>
+              <option value="snooker6">司諾克 6 紅球（1v1 擂台）</option>
+              <option value="snooker15">司諾克 15 紅球（標準大桌）</option>
+            </select>
+          </div>
+          <div class="field-row compact">
+            <label for="lobby-aim-select">瞄準輔助線</label>
+            <select id="lobby-aim-select">
+              <option value="full">完整輔助線</option>
+              <option value="short">短輔助線</option>
+              <option value="off">關閉輔助線</option>
+            </select>
+          </div>
+          <div class="field-row compact">
+            <label for="lobby-race-select">🏆 賽制局數</label>
+            <select id="lobby-race-select">
+              <option value="1">單局決勝</option>
+              <option value="3">搶 3 局</option>
+              <option value="5">搶 5 局</option>
+              <option value="7">搶 7 局</option>
+            </select>
+          </div>
+          <div class="field-row compact">
+            <label for="lobby-clock-select">🔥 限時出桿</label>
+            <select id="lobby-clock-select">
+              <option value="0">無限制</option>
+              <option value="30">30 秒 (+加時)</option>
+              <option value="45">45 秒 (+加時)</option>
+            </select>
+          </div>
+          <div class="field-row compact">
+            <label for="lobby-doubles-select">👥 對戰編制</label>
+            <select id="lobby-doubles-select">
+              <option value="0">標準單打／輪流</option>
+              <option value="1">2v2 雙打輪流制</option>
+            </select>
+          </div>
         </div>
         <p id="lobby-mode-desc" class="mode-desc"></p>
       </div>
@@ -202,6 +262,8 @@
 
       <div class="lobby-actions">
         <button id="btn-toggle-role" class="btn btn-ghost">切換至觀戰席</button>
+        <button id="btn-switch-team" class="btn btn-ghost hidden">🔄 換隊 (A↔B)</button>
+        <button id="btn-fill-doubles-ai" class="btn btn-accent hidden">🤖 AI 補齊 2v2</button>
         <button id="btn-start-match" class="btn btn-primary btn-lg">🎱 開始球局</button>
       </div>
     </div>
@@ -218,6 +280,7 @@
           <button id="hud-room-badge" class="pill-btn" title="點擊複製邀請連結">房號 ----</button>
           <span id="hud-mode-badge" class="pill-badge">九號球</span>
           <button id="btn-toggle-minimap" class="pill-btn" title="開關俯視小地圖 (Tab)">🗺 雷達</button>
+          <span id="fps-badge" class="pill-badge fps-pill" title="畫面即時更新率（自動跟隨你的螢幕 60Hz / 120Hz / 144Hz / 240Hz）">-- FPS</span>
         </div>
         <!-- 戰術俯視小地圖（第一人稱瞄準時即時掌握全桌球位） -->
         <div id="minimap-box" class="minimap-box">
@@ -226,7 +289,26 @@
       </div>
 
       <div class="hud-center-stack">
+        <!-- 多局搶勝錦標賽賽制標頭（搶 3 / 5 / 7 局） -->
+        <div id="series-header" class="series-header hidden"></div>
         <div id="hud-scoreboard" class="scoreboard"></div>
+
+        <!-- 🔥 職業賽限時出桿計時器 ＋ 每局 1 次 +30s 加時特權 -->
+        <div id="shot-clock-bar" class="shot-clock-bar hidden">
+          <span class="clock-icon">🔥</span>
+          <span class="clock-label">出桿倒數</span>
+          <span id="shot-clock-time" class="clock-time">30s</span>
+          <button id="btn-use-extension" class="pro-chip gold hidden" type="button" title="每局限用 1 次：立即延長 30 秒思考時間！">⏱ +30s 加時</button>
+        </div>
+
+        <!-- 🎯 殘局挑戰關卡目標與快捷重試列 -->
+        <div id="challenge-hud-bar" class="challenge-hud-bar hidden">
+          <span id="challenge-hud-title" class="ch-hud-title"></span>
+          <span id="challenge-hud-shots" class="ch-hud-shots"></span>
+          <button id="btn-retry-challenge" class="pro-chip gold" type="button" title="瞬間重新擺好本關球型 (R)">🔄 重試本關 (R)</button>
+          <button id="btn-select-challenge" class="pro-chip accent" type="button">🎯 切換關卡</button>
+        </div>
+
         <div id="snooker-telemetry-bar" class="snooker-telemetry hidden"></div>
         <div id="hud-target-hint" class="target-hint"></div>
         <div id="hud-event-banner" class="event-banner info"></div>
@@ -285,6 +367,7 @@
           </div>
           <button id="btn-chalk-rub" class="tool-btn" title="真實擦巧克動作與音效 (X)">🧊 擦巧克</button>
           <button id="btn-chalk-toss" class="tool-btn" title="丟一塊巧克粉 (T)">🟦 丟巧克</button>
+          <button id="btn-hud-career" class="tool-btn" title="查看生涯數據、段位徽章與俱樂部排行">🏆 生涯</button>
           <button id="btn-open-settings" class="tool-btn gold-pill" title="開啟畫質、靈敏度、外觀與音效設定">⚙️ 設定</button>
           <button id="btn-rules-modal" class="tool-btn" title="操作與規則說明">❓ 說明</button>
           <button id="btn-mute" class="tool-btn" title="靜音 (M)">🔊</button>
@@ -436,10 +519,11 @@
         <div class="settings-group">
           <h4>🎨 畫面與外觀（即時生效）</h4>
           <label class="set-row">
-            <span>渲染畫質</span>
+            <span>渲染畫質與幀率</span>
             <select id="set-quality">
-              <option value="high" selected>✨ 電影泛光高畫質（Bloom）</option>
-              <option value="fast">⚡ 流暢省電畫質</option>
+              <option value="cinema" selected>✨ 電影泛光（半解析 Bloom · 60–120FPS）</option>
+              <option value="pro120">⚡ 120FPS 競技極速（關閉 Bloom · 滿血高刷）</option>
+              <option value="fast">🔋 省電流暢模式（筆電／內顯推薦）</option>
             </select>
           </label>
           <label class="set-row">
@@ -520,8 +604,10 @@
           </label>
           <div class="set-checks">
             <label><input id="set-bgm-on" type="checkbox" /> <span>開啟暗黑酒館爵士輕音樂</span></label>
+            <label><input id="set-referee-voice" type="checkbox" checked /> <span>🎙 開啟現場裁判語音播報＆觀眾掌聲</span></label>
             <label><input id="set-auto-replay" type="checkbox" checked /> <span>精彩進球自動 0.4× 慢動作重播</span></label>
             <label><input id="set-show-minimap" type="checkbox" checked /> <span>顯示左上戰術雷達小地圖</span></label>
+            <label><input id="set-show-fps" type="checkbox" checked /> <span>顯示即時 FPS 幀率計數器</span></label>
             <label><input id="set-show-hint" type="checkbox" checked /> <span>顯示底部操作快捷鍵提示列</span></label>
           </div>
         </div>
@@ -531,6 +617,41 @@
         <button id="btn-reset-settings" class="btn btn-ghost btn-sm" type="button">↺ 恢復預設設定</button>
         <span class="settings-saved-note">✓ 所有設定皆已自動記憶</span>
       </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       🏆 生涯數據面板、段位徽章與俱樂部勝率排行（本地＋線上）
+       ========================================================= -->
+  <div id="career-modal" class="overlay-backdrop hidden">
+    <div class="glass-card modal-card career-card">
+      <div class="modal-head">
+        <h2>🏆 生涯殿堂與俱樂部排行</h2>
+        <button id="btn-close-career" class="btn btn-ghost btn-sm" type="button">關閉</button>
+      </div>
+      <div class="tab-bar">
+        <button id="tab-career-me" class="tab-btn active" type="button">📊 我的生涯戰績</button>
+        <button id="tab-career-lb" class="tab-btn" type="button">🏅 俱樂部勝率排行榜</button>
+      </div>
+      <div id="career-me-pane" class="career-pane"></div>
+      <div id="career-lb-pane" class="career-pane hidden"></div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       🎯 18 關經典殘局挑戰／特技球訓練關卡選單
+       ========================================================= -->
+  <div id="challenges-modal" class="overlay-backdrop hidden">
+    <div class="glass-card modal-card challenges-card">
+      <div class="modal-head">
+        <div>
+          <h2>🎯 殘局挑戰・特技球訓練營（18 關）</h2>
+          <p id="challenges-progress-text" class="modal-sub-note">已通關 0 / 18 關 · 每關皆有職業走位提示並計入生涯段位！</p>
+        </div>
+        <button id="btn-close-challenges" class="btn btn-ghost btn-sm" type="button">關閉</button>
+      </div>
+      <div id="challenges-cat-tabs" class="tab-bar"></div>
+      <div id="challenges-grid" class="challenges-grid"></div>
     </div>
   </div>
 

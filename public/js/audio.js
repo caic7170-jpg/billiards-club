@@ -16,6 +16,14 @@ export class SoundEngine {
     this.rollGain = null;
     this.lastBallHitTs = 0;
     this.lastRailHitTs = 0;
+    this.refereeVoiceEnabled = true;
+  }
+
+  setRefereeVoice(enabled) {
+    this.refereeVoiceEnabled = Boolean(enabled);
+    if (!this.refereeVoiceEnabled && typeof window !== 'undefined' && window.speechSynthesis) {
+      try { window.speechSynthesis.cancel(); } catch { /* ignore */ }
+    }
   }
 
   ensureContext() {
@@ -569,5 +577,144 @@ export class SoundEngine {
       osc.start(t);
       osc.stop(t + 0.14);
     }
+  }
+
+  /**
+   * 限時出桿計時器倒數心跳聲（最後 10 秒輕滴答，最後 5 秒緊迫雙拍心跳＋高音逼迫感！）
+   */
+  playClockTick(urgent = false) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    if (urgent) {
+      // 緊迫低頻雙拍心跳（Lub-Dub）＋清脆競技提示音
+      for (const [dt, f0, amp] of [[0, 118, 0.22], [0.14, 92, 0.16]]) {
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f0, now + dt);
+        osc.frequency.exponentialRampToValueAtTime(42, now + dt + 0.11);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(amp, now + dt);
+        g.gain.exponentialRampToValueAtTime(0.001, now + dt + 0.12);
+        osc.connect(g).connect(this.sfxBus || ctx.destination);
+        osc.start(now + dt);
+        osc.stop(now + dt + 0.13);
+      }
+      const beep = ctx.createOscillator();
+      beep.type = 'triangle';
+      beep.frequency.setValueAtTime(980, now);
+      const bg = ctx.createGain();
+      bg.gain.setValueAtTime(0.11, now);
+      bg.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+      beep.connect(bg).connect(this.sfxBus || ctx.destination);
+      beep.start(now);
+      beep.stop(now + 0.085);
+    } else {
+      const tick = ctx.createOscillator();
+      tick.type = 'sine';
+      tick.frequency.setValueAtTime(760, now);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.055, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+      tick.connect(g).connect(this.sfxBus || ctx.destination);
+      tick.start(now);
+      tick.stop(now + 0.05);
+    }
+  }
+
+  /**
+   * 啟動「⏱ +30s 加時特權」奢華黃銅鐘響
+   */
+  playExtensionChime() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    for (const [dt, f] of [[0, 587.33], [0.09, 880.0]]) {
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, now + dt);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.16, now + dt);
+      g.gain.exponentialRampToValueAtTime(0.001, now + dt + 0.34);
+      osc.connect(g).connect(this.sfxBus || ctx.destination);
+      osc.start(now + dt);
+      osc.stop(now + dt + 0.36);
+    }
+  }
+
+  /**
+   * 殘局通關／錦標賽奪冠盛大號角和弦
+   */
+  playChallengeClear() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const chord = [523.25, 659.25, 783.99, 987.77, 1046.5, 1318.5];
+    chord.forEach((f, idx) => {
+      const t = now + idx * 0.065;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, t);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.14, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
+      osc.connect(g).connect(this.sfxBus || ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.58);
+    });
+  }
+
+  /**
+   * 🎙 俱樂部現場觀眾熱烈掌聲與歡呼（單桿破 50／破百／跳球翻袋神球／奪冠時觸發！）
+   */
+  playAudienceApplause(big = false) {
+    if (!this.refereeVoiceEnabled) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const totalClaps = big ? 28 : 14;
+    const spreadSec = big ? 1.65 : 0.95;
+
+    for (let i = 0; i < totalClaps; i++) {
+      const t = now + Math.random() * spreadSec;
+      const dur = 0.055 + Math.random() * 0.035;
+      const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let j = 0; j < d.length; j++) {
+        d[j] = (Math.random() * 2 - 1) * Math.exp(-j / (ctx.sampleRate * 0.012));
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1150 + Math.random() * 1450, t);
+      bp.Q.setValueAtTime(1.1, t);
+      const g = ctx.createGain();
+      const env = Math.sin(((t - now) / Math.max(0.1, spreadSec)) * Math.PI);
+      g.gain.setValueAtTime((big ? 0.14 : 0.09) * (0.45 + 0.55 * env), t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      src.connect(bp).connect(g).connect(this.sfxBus || ctx.destination);
+      src.start(t);
+    }
+  }
+
+  /**
+   * 🎙 現場職業賽事裁判語音播報（Web Speech API 合成，零外連音檔，設定頁可自由開關！）
+   */
+  speakReferee(text) {
+    if (this.muted || !this.refereeVoiceEnabled) return;
+    if (typeof window === 'undefined' || !window.speechSynthesis) return;
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    try {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(clean);
+      u.lang = 'zh-TW';
+      u.rate = 1.06;
+      u.pitch = 0.94;
+      u.volume = Math.max(0.15, Math.min(1, this.sfxVolume));
+      window.speechSynthesis.speak(u);
+    } catch { /* ignore unsupported browsers */ }
   }
 }
