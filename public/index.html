@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D 多人撞球俱樂部｜九號球 · 中式黑八 · 司諾克</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- 全螢幕 3D 球桌畫布 -->
+  <div id="canvas-container"></div>
+
+  <!-- =========================================================
+       首頁大廳：選擇模式、線上開房／加入、單人練習與本機雙人
+       ========================================================= -->
+  <div id="home-overlay" class="overlay-backdrop">
+    <div class="glass-card home-card">
+      <div class="brand-header">
+        <div class="brand-badge">🎱 PURE BILLIARDS CLUB</div>
+        <h1>3D 多人撞球俱樂部</h1>
+        <p class="subtitle">美式九號球 · 中式黑八 · 司諾克（6紅／15紅）｜即時連線對戰</p>
+      </div>
+
+      <div class="home-grid">
+        <!-- 左欄：暱稱與模式選擇 -->
+        <div class="home-section">
+          <div class="field-row">
+            <label for="player-name-input">你的暱稱</label>
+            <input id="player-name-input" type="text" maxlength="14" placeholder="例如：阿明" value="球手 1" />
+          </div>
+
+          <div class="section-label">選擇球類模式</div>
+          <div class="mode-grid">
+            <button type="button" class="mode-card active" data-mode="nineball">
+              <div class="mode-title">🟡 美式九號球</div>
+              <div class="mode-sub">1–9 依序打 · 支援 2–6 人輪流</div>
+            </button>
+            <button type="button" class="mode-card" data-mode="eightball">
+              <div class="mode-title">🎱 中式黑八</div>
+              <div class="mode-sub">窄袋口球桌 · 全色/花色擂台戰</div>
+            </button>
+            <button type="button" class="mode-card" data-mode="snooker6">
+              <div class="mode-title">🔴 司諾克（6 紅球）</div>
+              <div class="mode-sub">快節奏紅彩計分 · D 區開球</div>
+            </button>
+            <button type="button" class="mode-card" data-mode="snooker15">
+              <div class="mode-title">🏆 司諾克（15 紅球）</div>
+              <div class="mode-sub">12 呎標準大桌 · 完整清彩規則</div>
+            </button>
+          </div>
+
+          <div class="field-row compact">
+            <label for="aim-guide-select">瞄準輔助線</label>
+            <select id="aim-guide-select">
+              <option value="full" selected>完整輔助線（含幽靈球與分離角）</option>
+              <option value="short">短輔助線（進階手感）</option>
+              <option value="off">關閉輔助線（職業擬真）</option>
+            </select>
+          </div>
+
+          <div class="field-row compact">
+            <label for="felt-theme-select">球桌絨布質感配色</label>
+            <select id="felt-theme-select">
+              <option value="default" selected>依模式經典賽台色（藍／綠）</option>
+              <option value="crimson">🍷 酒館深紅絨（暗黑奢華）</option>
+              <option value="emerald">🍀 皇家祖母綠</option>
+              <option value="blue">💎 大師賽事藍</option>
+              <option value="obsidian">🖤 午夜黑金絨</option>
+            </select>
+          </div>
+
+          <div class="custom-row">
+            <div class="field-row compact">
+              <label for="cue-skin-select">球桿工藝皮膚</label>
+              <select id="cue-skin-select">
+                <option value="classic" selected>經典硬楓黑檀桿</option>
+                <option value="carbon">⚡ 黑科技碳纖維桿</option>
+                <option value="royal">👑 黑檀鑲金王冠桿</option>
+                <option value="snooker">🎯 英式梣木手工桿</option>
+              </select>
+            </div>
+            <div class="field-row compact">
+              <label for="hat-style-select">紳士帽款</label>
+              <select id="hat-style-select">
+                <option value="fedora" selected>🎩 紳士禮帽</option>
+                <option value="tophat">👑 英倫高筒帽</option>
+                <option value="flatcap">🧢 復古鴨舌帽</option>
+              </select>
+            </div>
+            <div class="field-row compact">
+              <label for="accent-color-select">帽帶／領帶色</label>
+              <select id="accent-color-select">
+                <option value="0" selected>寶石藍</option>
+                <option value="1">酒館紅</option>
+                <option value="2">祖母綠</option>
+                <option value="3">皇家紫</option>
+                <option value="4">琥珀橘</option>
+                <option value="5">孔雀青</option>
+              </select>
+            </div>
+          </div>
+
+          <label class="check-row">
+            <input id="call-pocket-check" type="checkbox" checked />
+            <span>中式黑八啟用「打黑八指定報袋（Call Pocket）」職業規則</span>
+          </label>
+        </div>
+
+        <!-- 右欄：開房／加入房間／練習 -->
+        <div class="home-section action-col">
+          <div class="action-box">
+            <h3>🌐 與朋友線上連線</h3>
+            <button id="btn-create-online" class="btn btn-primary btn-lg">建立連線房間</button>
+
+            <div class="divider"><span>或輸入好友房號加入</span></div>
+            <div class="join-row">
+              <input id="join-code-input" type="text" maxlength="6" placeholder="輸入 4 碼房號" />
+              <button id="btn-join-room" class="btn btn-accent">加入</button>
+            </div>
+          </div>
+
+          <div class="action-box secondary">
+            <h3>🤖 單人挑戰 AI 電腦</h3>
+            <div class="ai-row">
+              <select id="ai-level-select" title="選擇電腦難度">
+                <option value="amateur">業餘（新手熱身）</option>
+                <option value="pro" selected>職業（進階切磋）</option>
+                <option value="master">大師（物理走位與防守）</option>
+                <option value="apex">👑 世界之巔（職業球王）</option>
+              </select>
+              <button id="btn-start-ai" class="btn btn-primary">開始對戰</button>
+            </div>
+          </div>
+
+          <div class="action-box secondary">
+            <h3>🎯 自由練習 / 本機雙人</h3>
+            <div class="solo-btns">
+              <button id="btn-start-solo" class="btn btn-ghost">單人練習（可復位上一桿）</button>
+              <div id="player2-row" class="local2p-group">
+                <input id="player2-name-input" type="text" maxlength="14" placeholder="玩家 2 暱稱" value="球手 2" />
+                <button id="btn-start-local2p" class="btn btn-ghost">本機雙人輪流</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="home-error" class="error-banner hidden"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       線上房間等候大廳
+       ========================================================= -->
+  <div id="lobby-overlay" class="overlay-backdrop hidden">
+    <div class="glass-card lobby-card">
+      <div class="lobby-top">
+        <div>
+          <div class="section-label">線上房間代碼</div>
+          <div class="room-code-row">
+            <span id="lobby-room-code" class="room-code-text">----</span>
+            <button id="btn-copy-invite" class="btn btn-accent btn-sm">📋 複製邀請連結</button>
+          </div>
+        </div>
+        <button id="btn-leave-lobby" class="btn btn-ghost btn-sm">離開房間</button>
+      </div>
+
+      <div class="lobby-settings">
+        <div class="field-row compact">
+          <label for="lobby-mode-select">比賽模式</label>
+          <select id="lobby-mode-select">
+            <option value="nineball">美式九號球（2–6 人輪流）</option>
+            <option value="eightball">中式黑八（1v1 擂台輪換）</option>
+            <option value="snooker6">司諾克 6 紅球（1v1 擂台）</option>
+            <option value="snooker15">司諾克 15 紅球（標準大桌）</option>
+          </select>
+        </div>
+        <div class="field-row compact">
+          <label for="lobby-aim-select">瞄準輔助線</label>
+          <select id="lobby-aim-select">
+            <option value="full">完整輔助線</option>
+            <option value="short">短輔助線</option>
+            <option value="off">關閉輔助線</option>
+          </select>
+        </div>
+        <p id="lobby-mode-desc" class="mode-desc"></p>
+      </div>
+
+      <div class="section-label">房間成員</div>
+      <div id="lobby-members" class="members-list"></div>
+
+      <div class="lobby-actions">
+        <button id="btn-toggle-role" class="btn btn-ghost">切換至觀戰席</button>
+        <button id="btn-start-match" class="btn btn-primary btn-lg">🎱 開始球局</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       遊戲內 HUD
+       ========================================================= -->
+  <div id="hud-root" class="hidden">
+    <!-- 頂部計分板與事件橫幅 -->
+    <div class="hud-top">
+      <div class="hud-left-stack">
+        <div class="hud-left-badges">
+          <button id="hud-room-badge" class="pill-btn" title="點擊複製邀請連結">房號 ----</button>
+          <span id="hud-mode-badge" class="pill-badge">九號球</span>
+          <button id="btn-toggle-minimap" class="pill-btn" title="開關俯視小地圖 (Tab)">🗺 雷達</button>
+        </div>
+        <!-- 戰術俯視小地圖（第一人稱瞄準時即時掌握全桌球位） -->
+        <div id="minimap-box" class="minimap-box">
+          <canvas id="minimap-canvas" width="212" height="114"></canvas>
+        </div>
+      </div>
+
+      <div class="hud-center-stack">
+        <div id="hud-scoreboard" class="scoreboard"></div>
+        <div id="hud-target-hint" class="target-hint"></div>
+        <div id="hud-event-banner" class="event-banner info"></div>
+
+        <!-- 中式黑八報袋指定條（清完己方組後顯示） -->
+        <div id="call-pocket-bar" class="pro-action-bar hidden">
+          <span>🎯 指定黑八袋口：</span>
+          <button class="pro-chip" data-pocket="tl">左上</button>
+          <button class="pro-chip" data-pocket="tm">上中</button>
+          <button class="pro-chip" data-pocket="tr">右上</button>
+          <button class="pro-chip" data-pocket="bl">左下</button>
+          <button class="pro-chip" data-pocket="bm">下中</button>
+          <button class="pro-chip" data-pocket="br">右下</button>
+        </div>
+
+        <!-- 職業司諾克對手犯規決策條（繼續打 / Miss 重擺 / Free Ball 自由球） -->
+        <div id="snooker-foul-bar" class="pro-action-bar hidden">
+          <span>⚖️ 對手犯規決策：</span>
+          <button id="btn-snooker-play" class="pro-chip active">繼續擊球</button>
+          <button id="btn-snooker-replay" class="pro-chip gold">要求重打 (Miss)</button>
+          <button id="btn-snooker-freeball" class="pro-chip accent">宣告自由球 (Free Ball)</button>
+        </div>
+      </div>
+
+      <div class="hud-toolbar">
+        <div class="cam-group" title="切換視角 (V)">
+          <button id="btn-cam-fp" class="tool-btn active">瞄準</button>
+          <button id="btn-cam-walk" class="tool-btn">🚶 走動</button>
+          <button id="btn-cam-orbit" class="tool-btn">3D自由</button>
+          <button id="btn-cam-top" class="tool-btn">俯視</button>
+        </div>
+        <button id="btn-place-cue" class="tool-btn accent hidden">✋ 移動母球 (B)</button>
+        <button id="btn-aim-guide" class="tool-btn active" title="切換輔助瞄準線 (G)：完整 / 短線 / 關閉">🎯 輔助線：完整</button>
+        <button id="btn-felt-theme" class="tool-btn" title="即時切換球桌絨布配色">🎨 桌布</button>
+        <button id="btn-cue-skin" class="tool-btn" title="即時切換球桿工藝皮膚">🥢 球桿</button>
+        <button id="btn-replay" class="tool-btn hidden" title="0.4x 慢動作重播上一桿">🎬 重播</button>
+        <button id="btn-undo" class="tool-btn hidden" title="復位上一桿">↩ 復位</button>
+        <button id="btn-chalk-toss" class="tool-btn" title="丟一塊巧克粉 (T)">🟦 巧克</button>
+        <button id="btn-concede" class="tool-btn" title="認輸或重開本局">🏳 重開/認輸</button>
+        <button id="btn-rules-modal" class="tool-btn" title="操作與規則說明">❓ 說明</button>
+        <button id="btn-bgm" class="tool-btn" title="開啟/關閉爵士酒館背景音樂">🎷 爵士</button>
+        <button id="btn-mute" class="tool-btn" title="靜音 (M)">🔊</button>
+        <button id="btn-back-lobby" class="tool-btn hidden">回大廳</button>
+        <button id="btn-exit-room" class="tool-btn danger">離開</button>
+      </div>
+    </div>
+
+    <!-- 下方剩餘球指示列 -->
+    <div id="hud-ball-rack" class="ball-rack"></div>
+
+    <!-- 下方操作捷徑提示（依瞄準／走動觀察自動切換） -->
+    <div id="controls-hint" class="controls-hint">
+      <span><b>左鍵拖曳 / A·D</b> 瞄準</span>
+      <span><b>Shift</b> 精密微調</span>
+      <span><b>按住 Space 或拉右側力道桿</b> 出桿</span>
+      <span><b>V</b> 切視角/走動</span>
+      <span><b>G</b> 開關輔助線</span>
+    </div>
+
+    <!-- 右側擊球控制面板：垂直拉桿力道條 ＋ 母球打點盤 -->
+    <div id="shot-controls" class="shot-controls">
+      <div class="power-widget">
+        <div class="widget-title">拉桿力道</div>
+        <div id="power-track" class="power-track" title="按住往下拉蓄力，放開出桿">
+          <div id="power-fill" class="power-fill"></div>
+        </div>
+        <div id="power-value" class="power-value">0%</div>
+        <button id="btn-fire-shot" class="btn btn-primary btn-xs">出桿</button>
+      </div>
+
+      <div class="spin-widget">
+        <div class="widget-title">母球打點</div>
+        <div id="spin-pad" class="spin-pad" title="拖曳調整擊球打點">
+          <div class="spin-cross-h"></div>
+          <div class="spin-cross-v"></div>
+          <div id="spin-dot" class="spin-dot"></div>
+        </div>
+        <div class="spin-footer">
+          <button id="btn-reset-spin" class="btn-link">重置打點</button>
+        </div>
+      </div>
+
+      <div class="elev-widget" title="抬高球桿仰角以打出跳球（Jump）或大弧線扎桿（Massé）！快捷鍵：Q 抬高 / Z 放低">
+        <div class="widget-title">仰角 <span id="elev-deg">0°</span></div>
+        <input id="elev-slider" type="range" min="0" max="64" step="2" value="0" />
+        <button id="btn-reset-elev" class="btn-link">平桿</button>
+      </div>
+    </div>
+
+    <!-- 精彩進球慢動作電影重播覆蓋條 -->
+    <div id="replay-banner" class="replay-banner hidden">
+      <span class="replay-pill">🎬 精彩重播 · 0.4× SLOW-MO</span>
+      <button id="btn-skip-replay" class="btn btn-ghost btn-xs">跳過重播</button>
+    </div>
+
+    <!-- 左側可收合聊天室（線上房專用） -->
+    <div id="chat-panel" class="chat-panel hidden">
+      <div class="chat-header">
+        <span>💬 房間聊天</span>
+        <button id="btn-toggle-chat" class="btn-link">收合</button>
+      </div>
+      <div id="chat-messages" class="chat-messages"></div>
+      <div id="chat-emotes" class="chat-emotes"></div>
+      <form id="chat-form" class="chat-form">
+        <input id="chat-input" type="text" maxlength="120" placeholder="輸入訊息..." autocomplete="off" />
+        <button type="submit" class="btn btn-accent btn-xs">送出</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       本局結束結算浮窗
+       ========================================================= -->
+  <div id="frame-over-modal" class="overlay-backdrop hidden">
+    <div class="glass-card modal-card">
+      <h2 id="frame-over-title">🏆 比賽結束</h2>
+      <p id="frame-over-desc" class="modal-desc"></p>
+      <div id="frame-over-stats" class="stats-grid"></div>
+      <div class="modal-actions">
+        <button id="btn-next-frame" class="btn btn-primary btn-lg">🎱 再來一局</button>
+        <button id="btn-frame-back-lobby" class="btn btn-ghost">回大廳換模式</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       操作與三模式規則說明彈窗
+       ========================================================= -->
+  <div id="rules-modal" class="overlay-backdrop hidden">
+    <div class="glass-card modal-card rules-card">
+      <div class="modal-head">
+        <h2>📖 操作與規則說明</h2>
+        <button id="btn-close-rules" class="btn btn-ghost btn-sm">關閉</button>
+      </div>
+      <div class="rules-body">
+        <h4>🎮 操作方式</h4>
+        <ul>
+          <li><b>瞄準：</b>滑鼠左鍵在畫面左右拖曳，或按 <code>A / D</code>、<code>← / →</code>；按住 <code>Shift</code> 可超精密微調。</li>
+          <li><b>出桿力道：</b>按住空白鍵 <code>Space</code> 蓄力放開擊球（按 <code>Esc</code> 取消），或按住右側「拉桿力道」往下拖曳放開。</li>
+          <li><b>高桿／低桿／左右塞：</b>拖曳右下角「母球打點」紅點（往上高桿跟進、往下低桿拉桿、左右塞控制吃庫反彈角）。</li>
+          <li><b>擺放自由球：</b>開球或對手犯規時可按 <code>B</code>，系統自動切為俯視角，點選藍色有效區域內的空位即可擺球。</li>
+          <li><b>自由走動觀察：</b>隨時按 <code>E</code>（或按 <code>W / S</code> 起身、點擊「🚶 走動」）即可像現實一樣站起來用 <code>W A S D</code> 繞著球桌自由走動、滑鼠拖曳轉頭環顧、按 <code>C</code> 或滾輪彎腰低頭看球路；輪到自己時再按 <code>E</code> 或點「瞄準」即可俯身出桿！</li>
+          <li><b>視角切換：</b>按 <code>V</code> 或點右上按鈕可切換「瞄準 / 🚶 走動 / 3D自由 / 高空俯視」（不會滑鼠一拖就誤切 3D 自由）。</li>
+          <li><b>跳球與大弧線扎桿：</b>按 <code>Q</code> 抬高球桿仰角（<code>Z</code> 放低，或拉右下仰角滑桿）。高仰角配中上打點＋強力出桿可打出 <b>3D 跳球</b>越過障礙球；高仰角配強左右打點可打出 <b>Massé 大彎弧線球</b>！</li>
+          <li><b>復古黃銅架桿器：</b>當母球在球桌中段距離太遠時，選手會自動拿出黃銅十字架桿器架在桌面上出桿。</li>
+          <li><b>輔助瞄準線＆小地圖：</b>按 <code>G</code> 隨時開關輔助線；按 <code>Tab</code> 開關左上角俯視雷達小地圖。</li>
+        </ul>
+
+        <h4>🟡 美式九號球</h4>
+        <p>每次出桿母球須最先撞擊場上<b>號碼最小</b>的球。合法進球可繼續擊打，任何合法方式打進 9 號球即獲勝；犯規（洗袋、未先撞最小球等）換下家獲得全場自由球。</p>
+
+        <h4>🎱 中式黑八</h4>
+        <p>較窄袋口設計。開球後保持開放球局，首次合法單純打進全色（1–7）或花色（9–15）後即確定己方球組。清完己方 7 顆球後合法打進 8 號黑球獲勝；提前打進黑八或打黑八時犯規判負。3 人以上採 1v1 擂台輪換制。</p>
+
+        <h4>🔴 司諾克（6 紅球／15 紅球）</h4>
+        <p>採 1v1 計分清台制：先以「打紅球（1 分）→ 打任意彩球（黃2 / 綠3 / 棕4 / 藍5 / 粉6 / 黑7，進袋後回位）」交替進行；紅球全清後進入清彩階段，依黃→綠→棕→藍→粉→黑順序打完。犯規會送對手至少 4 分（或依犯規球分值）；洗袋則對手獲 D 區自由球，平分進入爭黑球決勝。</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 輕量浮動提示 -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>

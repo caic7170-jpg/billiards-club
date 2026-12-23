@@ -1,0 +1,2864 @@
+/**
+ * Three.js 3D 撞球俱樂部渲染引擎
+ * 包含：三種規格實體 3D 球桌、程序化編號／Pro-Cup 球體貼圖、真實球體滾動自旋、
+ * 3D 球桿拉桿動畫、瞄準輔助線、自由球區域高亮、三種視角平滑切換與巧克粉特效
+ */
+import * as THREE from 'three';
+import { GAME_MODES, CUE_SKINS, getTableGeometry, getSnookerSpots } from '/shared/constants.js';
+import { computeAimPreview, isValidCuePlacement } from '/shared/physics.js';
+import { AvatarManager3D } from './avatars3d.js';
+
+const TABLE_SURFACE_Y = 0.80; // 球桌面距離地板高度 (m)
+
+export const FELT_THEMES = {
+  default:  { name: '模式預設', felt: null, accent: null, cushion: null },
+  crimson:  { name: '酒館深紅', felt: '#c43b42', accent: '#8c2229', cushion: '#9e2b32' },
+  emerald:  { name: '皇家翠綠', felt: '#1a6e42', accent: '#10492b', cushion: '#145834' },
+  blue:     { name: '大師賽事藍', felt: '#1b608f', accent: '#103e5e', cushion: '#144c72' },
+  obsidian: { name: '午夜黑金', felt: '#262c36', accent: '#171b22', cushion: '#1d222b' }
+};
+
+export class BilliardsScene3D {
+  constructor(container) {
+    this.container = container;
+    this.modeId = null;
+    this.feltTheme = 'default';
+
+    // 渲染器與場景（深邃暖棕暗黑酒館基調）
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color('#120d0c');
+    this.scene.fog = new THREE.FogExp2('#120d0c', 0.032);
+
+    this.camera = new THREE.PerspectiveCamera(46, 1, 0.05, 40);
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    this.container.appendChild(this.renderer.domElement);
+
+    // 視角狀態：'fp' (第一人稱瞄準) | 'walk' (第一人稱自由走動觀察) | 'orbit' (3D自由) | 'top' (高空俯視)
+    this.cameraMode = 'fp';
+    this.orbitYaw = -Math.PI * 0.5;
+    this.orbitPitch = 0.62;
+    this.orbitDist = 2.65;
+    this.fpElevation = 0.34;
+    this.walkPose = { x: -0.45, z: 1.55, yaw: -Math.PI / 2, pitch: -0.26, eyeY: 1.56 };
+    this.camPosCurrent = new THREE.Vector3(-2.1, 1.5, 0);
+    this.camTargetCurrent = new THREE.Vector3(0, TABLE_SURFACE_Y, 0);
+
+    // 場景物件群組
+    this.roomGroup = new THREE.Group();
+    this.tableGroup = new THREE.Group();
+    this.ballsGroup = new THREE.Group();
+    this.avatarsGroup = new THREE.Group();
+    this.overlayGroup = new THREE.Group();
+    this.fxGroup = new THREE.Group();
+
+    this.scene.add(
+      this.roomGroup,
+      this.tableGroup,
+      this.ballsGroup,
+      this.avatarsGroup,
+      this.overlayGroup,
+      this.fxGroup
+    );
+    this.avatarManager = new AvatarManager3D(this.avatarsGroup);
+
+    // 球體快取
+    this.ballMeshes = new Map(); // id -> { mesh, shadow, radius, lastX, lastZ }
+    this.ballTextureCache = new Map();
+    this.ballShadowTexture = this.createSoftShadowTexture();
+
+    // 球桿、瞄準輔助線、報袋金環、擺球預覽
+    this.cueGroup = null;
+    this.cueSkinId = 'classic';
+    this.currentCueElev = 0.085;
+    this.cueStrikeAnim = { active: false, t: 0, startPull: 0, angle: 0, x: 0, z: 0, elev: 0.085 };
+    this.aimObjects = null;
+    this.placementMesh = null;
+    this.ghostCueMesh = null;
+    this.calledPocketRing = null;
+    this.calledPocketId = null;
+
+    // 巧克粉拋射特效＋巧克粉塵微粒＋慢動作重播狀態
+    this.chalkFxList = [];
+    this.dustParticles = [];
+    this.replay = { active: false, data: null, cursor: 0, onEnd: null };
+
+    // 滑鼠射線
+    this.raycaster = new THREE.Raycaster();
+    this.tablePlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -TABLE_SURFACE_Y);
+
+    // 最新渲染狀態
+    this.latestBalls = [];
+    this.latestPhase = 'aiming';
+    this.latestAim = { angle: 0, power: 0, spinX: 0, spinY: 0, charging: false };
+    this.aimGuideMode = 'full';
+    this.showCue = true;
+    this.isPlacing = false;
+    this.placementRestriction = 'anywhere';
+    this.hoverPlacePos = null;
+    this.avatarContext = null;
+
+    this.buildEnvironmentMap();
+    this.buildClubRoom();
+    this.buildCueStick();
+    this.buildAimHelpers();
+    this.buildTable('nineball');
+    this.resize();
+  }
+
+  /**
+   * 程序化烘培撞球俱樂部環境反射貼圖（讓球體清漆、黃銅袋角與實木漆面呈現真實燈光倒影）
+   */
+  buildEnvironmentMap() {
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color('#141820');
+
+    // 模擬球桌正上方三條暖白主燈箱（球體表面會出現超逼真的長條狀高光反射！）
+    const lightMat = new THREE.MeshBasicMaterial({ color: '#fff6e3' });
+    for (const lx of [-2.4, 0, 2.4]) {
+      const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 0.75), lightMat);
+      panel.position.set(lx, 4.2, 0);
+      panel.rotation.x = Math.PI / 2;
+      envScene.add(panel);
+    }
+
+    // 暖色俱樂部側牆壁燈反射點
+    const warmMat = new THREE.MeshBasicMaterial({ color: '#b87a3d' });
+    for (const [x, z, ry] of [[-5, -4, 0], [5, -4, 0], [-5, 4, Math.PI], [5, 4, Math.PI]]) {
+      const s = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 1.2), warmMat);
+      s.position.set(x, 1.8, z);
+      s.rotation.y = ry;
+      envScene.add(s);
+    }
+
+    // 底部球呢微綠反光
+    const bounce = new THREE.Mesh(
+      new THREE.PlaneGeometry(12, 12),
+      new THREE.MeshBasicMaterial({ color: '#18422d' })
+    );
+    bounce.position.y = -3.0;
+    bounce.rotation.x = -Math.PI / 2;
+    envScene.add(bounce);
+
+    const envRT = pmrem.fromScene(envScene, 0.04);
+    this.scene.environment = envRT.texture;
+    pmrem.dispose();
+  }
+
+  resize() {
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+
+  /**
+   * 建造高級暗黑紳士酒館（雕花實木護牆板、復古酒館圓桌椅與威士忌酒杯、高櫃球桿牆與暖金壁燈光影）
+   */
+  buildClubRoom() {
+    // 溫暖低調的酒館柔光（營造電影級暗部層次，同時讓選手西裝與臉部輪廓立體有層次）
+    const hemi = new THREE.HemisphereLight('#ffdcb8', '#1e1714', 0.68);
+    this.scene.add(hemi);
+
+    const hallGlow = new THREE.PointLight('#ffd6a6', 1.65, 16, 1.4);
+    hallGlow.position.set(0, 3.15, 0);
+    this.scene.add(hallGlow);
+
+    // 兩盞主吊燈強聚光（在球面上拉出真實俐落斜向陰影與高光）
+    const makeLampLight = (x) => {
+      const spot = new THREE.SpotLight('#fff0d6', 5.4, 13, Math.PI * 0.42, 0.52, 1.3);
+      spot.position.set(x, 2.58, 0);
+      spot.target.position.set(x * 0.55, TABLE_SURFACE_Y, 0);
+      spot.castShadow = true;
+      spot.shadow.mapSize.set(1024, 1024);
+      spot.shadow.bias = -0.0004;
+      this.scene.add(spot);
+      this.scene.add(spot.target);
+      return spot;
+    };
+    this.lampLights = [makeLampLight(-0.85), makeLampLight(0.85)];
+
+    // 微弱暖色側面輪廓補光，勾勒西裝肩線、禮帽邊緣與實木球桌桌腳立體木紋
+    const rimFill = new THREE.DirectionalLight('#ffd9b3', 0.48);
+    rimFill.position.set(-2.2, 2.8, 2.6);
+    this.scene.add(rimFill);
+
+    // 桌身下半部暖木地板反光補光（讓精雕桌腳、編織球袋與黃銅護角在暗調酒館中依然清晰有層次）
+    const underBounceA = new THREE.PointLight('#d9a36c', 0.95, 7.2, 1.5);
+    underBounceA.position.set(-1.5, 0.55, 1.8);
+    const underBounceB = new THREE.PointLight('#d9a36c', 0.95, 7.2, 1.5);
+    underBounceB.position.set(1.5, 0.55, -1.8);
+    this.scene.add(underBounceA, underBounceB);
+
+    // 拋光深胡桃實木長條地板
+    const floorTex = this.createWoodFloorTexture();
+    floorTex.wrapS = THREE.RepeatWrapping;
+    floorTex.wrapT = THREE.RepeatWrapping;
+    floorTex.repeat.set(9, 9);
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(16, 14),
+      new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.46, metalness: 0.08 })
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.receiveShadow = true;
+    this.roomGroup.add(floor);
+
+    // 四周奢華桃花心木雕花框格護牆板（Wainscoting）＋深酒棕灰泥上牆
+    const wallUpperMat = new THREE.MeshStandardMaterial({ color: '#211715', roughness: 0.90 });
+    const wainscotTex = this.createWainscotingTexture();
+    wainscotTex.wrapS = THREE.RepeatWrapping;
+    wainscotTex.wrapT = THREE.ClampToEdgeWrapping;
+    const moldingMat = new THREE.MeshPhysicalMaterial({
+      color: '#341e14',
+      roughness: 0.34,
+      clearcoat: 0.45
+    });
+
+    const walls = [
+      { pos: [0, 2.6, -5.6], rotY: 0, w: 15.2, repeatX: 11 },
+      { pos: [0, 2.6,  5.6], rotY: Math.PI, w: 15.2, repeatX: 11 },
+      { pos: [-7.0, 2.6, 0], rotY: Math.PI / 2, w: 11.6, repeatX: 8 },
+      { pos: [ 7.0, 2.6, 0], rotY: -Math.PI / 2, w: 11.6, repeatX: 8 }
+    ];
+
+    for (const w of walls) {
+      const upper = new THREE.Mesh(new THREE.PlaneGeometry(w.w, 5.4), wallUpperMat);
+      upper.position.set(...w.pos);
+      upper.rotation.y = w.rotY;
+      this.roomGroup.add(upper);
+
+      const panelTex = wainscotTex.clone();
+      panelTex.needsUpdate = true;
+      panelTex.repeat.set(w.repeatX, 1);
+      const panelMat = new THREE.MeshPhysicalMaterial({
+        map: panelTex,
+        roughness: 0.42,
+        clearcoat: 0.35
+      });
+
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(w.w, 1.58, 0.07), panelMat);
+      panel.position.set(w.pos[0], 0.79, w.pos[2]);
+      panel.rotation.y = w.rotY;
+      panel.receiveShadow = true;
+      this.roomGroup.add(panel);
+
+      // 立體護牆板頂部木腰線壓條（Chair Rail）
+      const chairRail = new THREE.Mesh(new THREE.BoxGeometry(w.w, 0.075, 0.115), moldingMat);
+      chairRail.position.set(w.pos[0], 1.60, w.pos[2]);
+      chairRail.rotation.y = w.rotY;
+      this.roomGroup.add(chairRail);
+    }
+
+    // 暖金復古壁燈（帶柔和點光源，照亮護牆板木紋！）
+    const sconceBrass = new THREE.MeshStandardMaterial({ color: '#cfa24d', metalness: 0.85, roughness: 0.22 });
+    const sconceGlow = new THREE.MeshBasicMaterial({ color: '#ffe1a8' });
+    for (const [sx, sz] of [[-3.3, -5.50], [3.3, -5.50], [-3.3, 5.50], [3.3, 5.50]]) {
+      const mount = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.30, 0.08), sconceBrass);
+      mount.position.set(sx, 2.15, sz);
+      this.roomGroup.add(mount);
+
+      const zIn = sz < 0 ? 0.10 : -0.10;
+      const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.115, 0.24, 18), sconceGlow);
+      shade.position.set(sx, 2.30, sz + zIn);
+      this.roomGroup.add(shade);
+
+      const wallLight = new THREE.PointLight('#ffbf75', 1.45, 7.5, 1.6);
+      wallLight.position.set(sx, 2.35, sz + zIn * 3.5);
+      this.roomGroup.add(wallLight);
+    }
+
+    // 後牆高大實木球桿陳列櫃（致敬《九球輪盤賭》背景深木球桿展示櫃）
+    const cabMat = new THREE.MeshPhysicalMaterial({ color: '#2b1810', roughness: 0.38, clearcoat: 0.4 });
+    const cabBack = new THREE.Mesh(new THREE.BoxGeometry(1.55, 2.75, 0.12), cabMat);
+    cabBack.position.set(0.85, 1.40, -5.48);
+    this.roomGroup.add(cabBack);
+
+    for (const px of [0.12, 1.58]) {
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 2.85, 0.22), moldingMat);
+      pillar.position.set(px, 1.43, -5.44);
+      this.roomGroup.add(pillar);
+    }
+    const cabTop = new THREE.Mesh(new THREE.BoxGeometry(1.70, 0.12, 0.26), moldingMat);
+    cabTop.position.set(0.85, 2.84, -5.42);
+    this.roomGroup.add(cabTop);
+
+    const spareShaftMat = new THREE.MeshStandardMaterial({ color: '#dfc196', roughness: 0.32 });
+    const spareButtMat = new THREE.MeshStandardMaterial({ color: '#1b120e', roughness: 0.42 });
+    for (let i = 0; i < 6; i++) {
+      const cx = 0.35 + i * 0.20;
+      const butt = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.015, 0.68, 10), spareButtMat);
+      butt.position.set(cx, 0.60, -5.40);
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.011, 0.88, 10), spareShaftMat);
+      shaft.position.set(cx, 1.36, -5.40);
+      this.roomGroup.add(butt, shaft);
+    }
+
+    // 酒館角落復古圓桌椅組（含威士忌玻璃杯，安全位於玩家走動外圈，增加高級俱樂部空間感）
+    this.buildBistroSet(-3.3, -3.7);
+    this.buildBistroSet(3.6, 3.6);
+
+    // 球桌正上方三頭復古黃銅＋墨綠燈罩吊燈架
+    const lampGroup = new THREE.Group();
+    const brassMat = new THREE.MeshStandardMaterial({ color: '#cfa24d', metalness: 0.85, roughness: 0.22 });
+    const shadeMat = new THREE.MeshStandardMaterial({ color: '#13472e', roughness: 0.30, metalness: 0.25, side: THREE.DoubleSide });
+    const bulbMat = new THREE.MeshBasicMaterial({ color: '#fff3d1' });
+
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1.95, 14), brassMat);
+    bar.rotation.z = Math.PI / 2;
+    bar.position.y = 2.68;
+    lampGroup.add(bar);
+
+    for (const sx of [-0.72, 0.72]) {
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 1.4, 8), brassMat);
+      rod.position.set(sx, 3.38, 0);
+      lampGroup.add(rod);
+    }
+
+    for (const lx of [-0.75, 0, 0.75]) {
+      const shade = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.16, 28, 1, true), shadeMat);
+      shade.position.set(lx, 2.58, 0);
+      lampGroup.add(shade);
+
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.008, 8, 28), brassMat);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.set(lx, 2.50, 0);
+      lampGroup.add(rim);
+
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.055, 12, 12), bulbMat);
+      bulb.position.set(lx, 2.53, 0);
+      lampGroup.add(bulb);
+
+      // 柔和丁達爾光束（微妙體積感聚光罩，營造頂級酒館燈光氛圍）
+      const cone = new THREE.Mesh(
+        new THREE.ConeGeometry(0.95, 1.55, 24, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: '#ffebd0',
+          transparent: true,
+          opacity: 0.032,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending
+        })
+      );
+      cone.position.set(lx, 1.72, 0);
+      lampGroup.add(cone);
+    }
+    this.lampMeshGroup = lampGroup;
+    this.roomGroup.add(lampGroup);
+  }
+
+  /**
+   * 建造酒館圓桌、雙曲木金屬椅與威士忌酒杯擺飾
+   */
+  buildBistroSet(x, z) {
+    const g = new THREE.Group();
+    g.position.set(x, 0, z);
+
+    const metalMat = new THREE.MeshStandardMaterial({ color: '#272422', metalness: 0.72, roughness: 0.36 });
+    const topMat = new THREE.MeshPhysicalMaterial({ color: '#5c3d28', roughness: 0.32, clearcoat: 0.5 });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: '#d99038',
+      roughness: 0.08,
+      metalness: 0.1,
+      transparent: true,
+      opacity: 0.78,
+      clearcoat: 1.0
+    });
+
+    // 圓桌桌面＋鑄鐵底座
+    const tableTop = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.036, 28), topMat);
+    tableTop.position.y = 0.76;
+    tableTop.castShadow = true;
+    tableTop.receiveShadow = true;
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.74, 12), metalMat);
+    pole.position.y = 0.37;
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 0.03, 20), metalMat);
+    base.position.y = 0.015;
+    g.add(tableTop, pole, base);
+
+    // 桌上兩杯威士忌與煙灰碟
+    for (const [gx, gz] of [[-0.18, 0.12], [0.20, -0.10]]) {
+      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.032, 0.095, 14), glassMat);
+      cup.position.set(gx, 0.825, gz);
+      g.add(cup);
+    }
+
+    // 兩張復古酒館弧背椅
+    for (const angle of [0.6, Math.PI + 0.4]) {
+      const chair = new THREE.Group();
+      chair.position.set(Math.cos(angle) * 0.74, 0, Math.sin(angle) * 0.74);
+      chair.rotation.y = -angle + Math.PI;
+
+      const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.21, 0.03, 18), topMat);
+      seat.position.y = 0.46;
+      chair.add(seat);
+
+      for (const [lx, lz] of [[-0.14, -0.14], [0.14, -0.14], [-0.14, 0.14], [0.14, 0.14]]) {
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.010, 0.46, 8), metalMat);
+        leg.position.set(lx, 0.23, lz);
+        chair.add(leg);
+      }
+
+      const backLoop = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.013, 8, 20, Math.PI), metalMat);
+      backLoop.position.set(-0.18, 0.66, 0);
+      backLoop.rotation.y = Math.PI / 2;
+      chair.add(backLoop);
+
+      g.add(chair);
+    }
+
+    this.roomGroup.add(g);
+  }
+
+  /**
+   * 製作程序化高級桃花心木框格護牆板貼圖（Wainscoting）
+   */
+  createWainscotingTexture() {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 512;
+    const ctx = c.getContext('2d');
+
+    ctx.fillStyle = '#2d1a11';
+    ctx.fillRect(0, 0, 256, 512);
+
+    // 木紋基底
+    for (let x = 0; x < 256; x += 3) {
+      ctx.fillStyle = x % 6 === 0 ? 'rgba(0,0,0,0.14)' : 'rgba(255,190,130,0.04)';
+      ctx.fillRect(x, 0, 2, 512);
+    }
+
+    // 上下兩層立體凹槽雕花框格（高光＋陰影勾勒立體凹凸感）
+    const drawFrame = (x, y, w, h) => {
+      ctx.fillStyle = '#23130c';
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = 'rgba(255, 200, 145, 0.18)';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(x + 2, y + 2, w - 4, h - 4);
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(x + 12, y + 12, w - 24, h - 24);
+      ctx.fillStyle = '#331d13';
+      ctx.fillRect(x + 18, y + 18, w - 36, h - 36);
+    };
+
+    drawFrame(18, 28, 220, 310);
+    drawFrame(18, 360, 220, 118);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  setFeltTheme(themeId) {
+    if (!FELT_THEMES[themeId] || this.feltTheme === themeId) return;
+    this.feltTheme = themeId;
+    if (this.modeId) {
+      const curMode = this.modeId;
+      this.modeId = null; // 強制以新球呢配色重建球桌
+      this.buildTable(curMode);
+    }
+  }
+
+  getActiveFeltPalette(modeId) {
+    const t = GAME_MODES[modeId].table;
+    const override = FELT_THEMES[this.feltTheme];
+    if (override && override.felt) {
+      return { feltColor: override.felt, feltAccent: override.accent, cushionColor: override.cushion };
+    }
+    return { feltColor: t.feltColor, feltAccent: t.feltAccent, cushionColor: t.cushionColor };
+  }
+
+  /**
+   * 依現實職業賽事球桌結構動態建造寫實級 3D 球桌：
+   * - 美式九號球：Brunswick Gold Crown / Diamond 旗艦雙柱大底座、141° 斜切袋角、拉絲銀鎳齊平鑄件護角、珍珠貝菱形瞄點
+   * - 中式黑八：喬氏 Joy / 星牌賽台 6 根重型八角厚木腳、圓弧球呢袋角、拉絲黃銅護角、真皮護口＋編織球網、鑲金圓點瞄點
+   * - 司諾克：Riley Aristocrat / 星牌 WST 6/8 根直溝雕花車床大腳、純黃銅護口板、手工真皮護擋＋白線編織網兜＋黃銅滑球軌
+   */
+  buildTable(modeId) {
+    if (this.modeId === modeId) return;
+    this.modeId = modeId;
+
+    // 徹底釋放舊球桌物件
+    while (this.tableGroup.children.length > 0) {
+      const child = this.tableGroup.children.pop();
+      child.traverse?.((obj) => {
+        if (obj.geometry) obj.geometry.dispose();
+      });
+    }
+
+    const geom = getTableGeometry(modeId);
+    const t = geom.table;
+    const feltPal = this.getActiveFeltPalette(modeId);
+    const halfL = geom.halfL;
+    const halfW = geom.halfW;
+
+    const isSnooker = modeId.startsWith('snooker');
+    const isChinese = modeId === 'eightball';
+    const isAmerican = modeId === 'nineball';
+
+    // 真實 9 呎／12 呎賽台比例（Brunswick Gold Crown 實木頂框 6 吋寬）：庫邊布厚 4.2cm + 實木頂框 11.4cm = 外框總寬 15.6cm
+    const cushionThick = 0.042;
+    const woodRailW = 0.114;
+    const borderW = cushionThick + woodRailW; // 0.156m
+    const cushionHeight = 0.039;
+    const railHeight = 0.048;                 // 頂框高度 4.8cm（精準匹配防穿桿架桿高度）
+    const apronHeight = 0.185;
+    const cornerCut = t.cornerGap + 0.056;    // 底袋護角在木框上的延伸接合距離
+    const sideCut = t.sideGap + 0.056;        // 中袋護口在木框上的延伸接合距離
+
+    // =========================================================================
+    // 共用高擬真材質（拉絲金屬、手工黃銅、實木清漆、真皮、袋角黑膠）
+    // =========================================================================
+    const woodTex = this.createRailWoodTexture(t.railWood);
+    woodTex.wrapS = THREE.RepeatWrapping;
+    woodTex.wrapT = THREE.RepeatWrapping;
+    const woodMat = new THREE.MeshPhysicalMaterial({
+      map: woodTex,
+      roughness: 0.24,
+      metalness: 0.04,
+      clearcoat: 0.72,
+      clearcoatRoughness: 0.16,
+      envMapIntensity: 1.1
+    });
+
+    const woodDarkMat = new THREE.MeshPhysicalMaterial({
+      map: woodTex,
+      color: '#7a6358',
+      roughness: 0.34,
+      metalness: 0.05,
+      clearcoat: 0.45
+    });
+
+    const castingMetalMat = new THREE.MeshStandardMaterial({
+      color: isAmerican ? '#c4cbd4' : '#d6a94e', // 美式拉絲銀鎳 vs 中式／司諾克拋光實心黃銅
+      metalness: 0.90,
+      roughness: isAmerican ? 0.24 : 0.19,
+      envMapIntensity: 1.25
+    });
+
+    const trimAccentMat = new THREE.MeshStandardMaterial({
+      color: isAmerican ? '#9ba4b0' : '#c4963f',
+      metalness: 0.86,
+      roughness: 0.26
+    });
+
+    const cushionMat = new THREE.MeshStandardMaterial({
+      color: feltPal.cushionColor,
+      roughness: 0.78,
+      metalness: 0.02
+    });
+
+    const facingMat = new THREE.MeshStandardMaterial({
+      color: '#15171c',
+      roughness: 0.84,
+      metalness: 0.05
+    });
+
+    const leatherMat = new THREE.MeshStandardMaterial({
+      color: isAmerican ? '#161312' : '#2c1810',
+      roughness: 0.56,
+      metalness: 0.08
+    });
+
+    const holeMat = new THREE.MeshBasicMaterial({ color: '#030406' });
+
+    // =========================================================================
+    // 1. 真實挖孔石板＋職業賽級球呢主桌面（6 個實體中空圓洞，球能真正滾進洞裡再下墜！）
+    // =========================================================================
+    const feltTex = this.createFeltTexture(modeId);
+    const feltMat = new THREE.MeshStandardMaterial({
+      map: feltTex,
+      roughness: 0.88,
+      metalness: 0.02
+    });
+    const bedL = t.length + 0.22;
+    const bedW = t.width + 0.22;
+    const cornerHoleRPre = t.cornerCaptureR * 0.94;
+    const sideHoleRPre = t.sideCaptureR * 0.94;
+
+    const bedShape = new THREE.Shape();
+    bedShape.moveTo(-bedL / 2, -bedW / 2);
+    bedShape.lineTo( bedL / 2, -bedW / 2);
+    bedShape.lineTo( bedL / 2,  bedW / 2);
+    bedShape.lineTo(-bedL / 2,  bedW / 2);
+    bedShape.closePath();
+
+    // 在石板球呢上精準挖出 6 個實體中空落球洞（rotation.x = -PI/2 時 shapeY = -worldZ）
+    for (const p of geom.pockets) {
+      const hR = p.type === 'corner' ? cornerHoleRPre : sideHoleRPre;
+      const holePath = new THREE.Path();
+      holePath.absarc(p.x, -p.z, hR, 0, Math.PI * 2, true);
+      bedShape.holes.push(holePath);
+    }
+
+    const bedGeo = new THREE.ShapeGeometry(bedShape, 24);
+    // 重建精準平面 UV 映射，使開球線、D 區、點位貼紙與庫邊陰影像素級對齊
+    const bPos = bedGeo.attributes.position;
+    const bUv = bedGeo.attributes.uv;
+    for (let i = 0; i < bPos.count; i++) {
+      bUv.setXY(i, (bPos.getX(i) + bedL / 2) / bedL, (bPos.getY(i) + bedW / 2) / bedW);
+    }
+    bUv.needsUpdate = true;
+
+    const bed = new THREE.Mesh(bedGeo, feltMat);
+    bed.rotation.x = -Math.PI / 2;
+    bed.position.set(0, TABLE_SURFACE_Y, 0);
+    bed.receiveShadow = true;
+    this.tableGroup.add(bed);
+
+    // =========================================================================
+    // 2. 6 段精工 K-55 內傾斜切橡膠庫邊 ＋ 模式專屬袋角結構（美式 141° 斜切 vs 中式/司諾克圓弧袋角）
+    // =========================================================================
+    for (const r of geom.rails) {
+      const dx = r.x2 - r.x1;
+      const dz = r.z2 - r.z1;
+      const len = Math.hypot(dx, dz);
+      const midX = (r.x1 + r.x2) / 2;
+      const midZ = (r.z1 + r.z2) / 2;
+
+      // K-55 真實內傾鼻端截面（鼻尖高度約 0.63 × cushionHeight，下方內收拉出真實懸空陰影！）
+      const profile = new THREE.Shape();
+      profile.moveTo(-cushionThick / 2 + 0.011, 0);
+      profile.lineTo(cushionThick / 2, 0);
+      profile.lineTo(cushionThick / 2, cushionHeight);
+      profile.lineTo(-cushionThick / 2 + 0.006, cushionHeight);
+      profile.lineTo(-cushionThick / 2, cushionHeight * 0.64);
+      profile.closePath();
+
+      const extrudeGeo = new THREE.ExtrudeGeometry(profile, {
+        depth: len,
+        bevelEnabled: true,
+        bevelThickness: 0.0025,
+        bevelSize: 0.002,
+        bevelSegments: 2
+      });
+      extrudeGeo.center();
+
+      const mesh = new THREE.Mesh(extrudeGeo, cushionMat);
+      let ox = 0, oz = 0;
+      if (r.id.startsWith('top')) {
+        oz = -cushionThick / 2;
+        mesh.rotation.y = -Math.PI / 2;
+      } else if (r.id.startsWith('bottom')) {
+        oz = cushionThick / 2;
+        mesh.rotation.y = Math.PI / 2;
+      } else if (r.id === 'left') {
+        ox = -cushionThick / 2;
+        mesh.rotation.y = Math.PI;
+      } else if (r.id === 'right') {
+        ox = cushionThick / 2;
+        mesh.rotation.y = 0;
+      }
+
+      mesh.position.set(midX + ox, TABLE_SURFACE_Y + cushionHeight / 2 - 0.001, midZ + oz);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.tableGroup.add(mesh);
+
+      // 袋角收尾結構：依球桌類型打造真實斜切袋喉（美式）或圓弧球呢包角（中式／司諾克）
+      const ends = [
+        { x: r.x1, z: r.z1, dirX: -dx / len, dirZ: -dz / len },
+        { x: r.x2, z: r.z2, dirX: dx / len, dirZ: dz / len }
+      ];
+      for (const end of ends) {
+        const isSideEnd = Math.abs(end.x) < 0.25 && Math.abs(Math.abs(end.z) - halfW) < 0.05;
+        if (isAmerican) {
+          // 美式九號球：141° 底袋／102° 中袋斜切袋口喉部 ＋ 黑色橡膠袋角墊片（Pocket Facing）
+          const jawAngle = isSideEnd ? 0.24 : 0.72; // 偏向袋心斜切
+          const outDirX = ox !== 0 ? Math.sign(ox) : 0;
+          const outDirZ = oz !== 0 ? Math.sign(oz) : 0;
+          const throatDirX = end.dirX * Math.cos(jawAngle) + outDirX * Math.sin(jawAngle);
+          const throatDirZ = end.dirZ * Math.cos(jawAngle) + outDirZ * Math.sin(jawAngle);
+          const jawLen = isSideEnd ? 0.030 : 0.036;
+
+          const jawMesh = new THREE.Mesh(new THREE.BoxGeometry(jawLen, cushionHeight - 0.002, 0.024), cushionMat);
+          jawMesh.position.set(
+            end.x + ox * 0.48 + throatDirX * (jawLen * 0.36),
+            TABLE_SURFACE_Y + cushionHeight / 2 - 0.002,
+            end.z + oz * 0.48 + throatDirZ * (jawLen * 0.36)
+          );
+          jawMesh.rotation.y = -Math.atan2(throatDirZ, throatDirX);
+          jawMesh.castShadow = true;
+          this.tableGroup.add(jawMesh);
+
+          // 黑色橡膠緩衝墊片（貼於袋口斜切內面）
+          const pad = new THREE.Mesh(new THREE.BoxGeometry(jawLen * 0.92, cushionHeight - 0.004, 0.004), facingMat);
+          pad.position.set(
+            end.x + ox * 0.28 + throatDirX * (jawLen * 0.44),
+            TABLE_SURFACE_Y + cushionHeight / 2 - 0.002,
+            end.z + oz * 0.28 + throatDirZ * (jawLen * 0.44)
+          );
+          pad.rotation.y = jawMesh.rotation.y;
+          this.tableGroup.add(pad);
+        } else {
+          // 中式黑八／司諾克：流暢圓弧球呢袋角（Bullnose Rounded Pocket Jaw）向袋內順勢捲入
+          const bullR = cushionThick * 0.48;
+          const bull = new THREE.Mesh(
+            new THREE.CylinderGeometry(bullR, bullR * 0.92, cushionHeight - 0.001, 18),
+            cushionMat
+          );
+          bull.position.set(
+            end.x + ox * 0.56,
+            TABLE_SURFACE_Y + cushionHeight / 2 - 0.001,
+            end.z + oz * 0.56
+          );
+          bull.castShadow = true;
+          this.tableGroup.add(bull);
+        }
+      }
+    }
+
+    // =========================================================================
+    // 3. 六段獨立斜切倒角實木頂框（真正避開 6 個袋口，無死板穿框木條！）
+    // =========================================================================
+    const buildWoodRailBar = (length) => {
+      // 實木扶手橫截面（內側齊平庫邊，頂部微弧圓潤不刮手，外側立體倒角收邊）
+      const s = new THREE.Shape();
+      const hw = woodRailW / 2;
+      const h = railHeight;
+      s.moveTo(-hw, -0.006);
+      s.lineTo(hw - 0.008, -0.006);
+      s.lineTo(hw, 0.006);
+      s.lineTo(hw, h - 0.010);
+      s.quadraticCurveTo(hw, h, hw - 0.012, h);
+      s.lineTo(-hw + 0.008, h);
+      s.quadraticCurveTo(-hw, h, -hw, h - 0.008);
+      s.closePath();
+
+      const g = new THREE.ExtrudeGeometry(s, {
+        depth: Math.max(0.1, length),
+        bevelEnabled: true,
+        bevelThickness: 0.002,
+        bevelSize: 0.0018,
+        bevelSegments: 2
+      });
+      g.center();
+      return g;
+    };
+
+    const longSegLen = Math.max(0.1, halfL - cornerCut - sideCut);
+    const shortSegLen = Math.max(0.1, 2 * (halfW - cornerCut));
+    const longWoodGeo = buildWoodRailBar(longSegLen);
+    const shortWoodGeo = buildWoodRailBar(shortSegLen);
+    const railY = TABLE_SURFACE_Y + (railHeight - 0.006) / 2;
+
+    // 4 段長邊實木頂框（上左、上右、下左、下右）
+    for (const sz of [-1, 1]) {
+      for (const sx of [-1, 1]) {
+        const bar = new THREE.Mesh(longWoodGeo, woodMat);
+        bar.rotation.y = sz > 0 ? Math.PI / 2 : -Math.PI / 2;
+        bar.position.set(
+          sx * (sideCut + longSegLen / 2),
+          railY,
+          sz * (halfW + cushionThick + woodRailW / 2)
+        );
+        bar.castShadow = true;
+        bar.receiveShadow = true;
+        this.tableGroup.add(bar);
+
+        // 外側木框細緻金屬嵌條（與護角鑄件無縫視覺串連）
+        const strip = new THREE.Mesh(new THREE.BoxGeometry(longSegLen, 0.008, 0.004), trimAccentMat);
+        strip.position.set(
+          sx * (sideCut + longSegLen / 2),
+          TABLE_SURFACE_Y + railHeight * 0.42,
+          sz * (halfW + borderW + 0.001)
+        );
+        this.tableGroup.add(strip);
+      }
+    }
+
+    // 2 段短邊實木頂框（左頂庫、右底庫）
+    for (const sx of [-1, 1]) {
+      const bar = new THREE.Mesh(shortWoodGeo, woodMat);
+      bar.rotation.y = sx > 0 ? 0 : Math.PI;
+      bar.position.set(
+        sx * (halfL + cushionThick + woodRailW / 2),
+        railY,
+        0
+      );
+      bar.castShadow = true;
+      bar.receiveShadow = true;
+      this.tableGroup.add(bar);
+
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.008, shortSegLen), trimAccentMat);
+      strip.position.set(
+        sx * (halfL + borderW + 0.001),
+        TABLE_SURFACE_Y + railHeight * 0.42,
+        0
+      );
+      this.tableGroup.add(strip);
+    }
+
+    // 頂庫正中鑲嵌金屬賽事銘牌（Nameplate — Brunswick / Star / Riley 經典標誌）
+    const plateTex = this.createNameplateTexture(modeId);
+    const plateMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.036, 0.0025, 0.145),
+      new THREE.MeshPhysicalMaterial({
+        map: plateTex,
+        metalness: 0.72,
+        roughness: 0.24,
+        clearcoat: 0.6
+      })
+    );
+    plateMesh.position.set(-(halfL + cushionThick + woodRailW * 0.52), TABLE_SURFACE_Y + railHeight + 0.0006, 0);
+    this.tableGroup.add(plateMesh);
+
+    // 經典鑲嵌瞄點（美式九球：珍珠貝菱形；中式黑八：金邊象牙圓點；司諾克依傳統保持純淨木紋）
+    if (!isSnooker) {
+      const sightMat = new THREE.MeshPhysicalMaterial({
+        color: '#f5ecd4',
+        metalness: 0.22,
+        roughness: 0.14,
+        clearcoat: 0.95
+      });
+      const sightGeo = isAmerican
+        ? new THREE.BoxGeometry(0.011, 0.0024, 0.011)
+        : new THREE.CylinderGeometry(0.0062, 0.0062, 0.0024, 16);
+      const sightOffset = cushionThick + woodRailW * 0.50;
+
+      const placeSight = (x, z) => {
+        const s = new THREE.Mesh(sightGeo, sightMat);
+        if (isAmerican) s.rotation.y = Math.PI / 4;
+        s.position.set(x, TABLE_SURFACE_Y + railHeight + 0.0005, z);
+        this.tableGroup.add(s);
+        if (isChinese) {
+          const ring = new THREE.Mesh(new THREE.RingGeometry(0.0062, 0.0078, 16), castingMetalMat);
+          ring.rotation.x = -Math.PI / 2;
+          ring.position.set(x, TABLE_SURFACE_Y + railHeight + 0.0018, z);
+          this.tableGroup.add(ring);
+        }
+      };
+
+      for (let i = 1; i <= 7; i++) {
+        if (i === 4) continue;
+        const sx = -halfL + (t.length * i) / 8;
+        placeSight(sx, -(halfW + sightOffset));
+        placeSight(sx,  (halfW + sightOffset));
+      }
+      for (let i = 1; i <= 3; i++) {
+        const sz = -halfW + (t.width * i) / 4;
+        placeSight(-(halfL + sightOffset), sz);
+        placeSight( (halfL + sightOffset), sz);
+      }
+    }
+
+    // =========================================================================
+    // 4. 齊平一體成型實心金屬護角與中袋鑄件（Flush Corner & Side Castings — 告別浮空圓管！）
+    // =========================================================================
+    const cornerHoleR = t.cornerCaptureR * 0.94;
+    const cornerCutR = cornerHoleR + 0.005;
+    const pcx = t.cornerOffset;
+    const pcz = t.cornerOffset;
+    const outerR = 0.082; // 優雅大圓弧外桌角
+
+    const dzC = Math.min(cornerCutR * 0.85, cushionThick - pcz);
+    const dxC = Math.sqrt(Math.max(1e-5, cornerCutR * cornerCutR - dzC * dzC));
+    const lxEntry = pcx - dxC;
+    const lzEntry = pcz - dxC;
+    const aStartC = Math.atan2(lzEntry - pcz, cushionThick - pcx);
+    const aEndC = Math.atan2(cushionThick - pcz, lxEntry - pcx);
+
+    const cornerShape = new THREE.Shape();
+    cornerShape.moveTo(-cornerCut, borderW);
+    cornerShape.lineTo(borderW - outerR, borderW);
+    cornerShape.absarc(borderW - outerR, borderW - outerR, outerR, Math.PI / 2, 0, true);
+    cornerShape.lineTo(borderW, -cornerCut);
+    cornerShape.lineTo(cushionThick, -cornerCut);
+    cornerShape.lineTo(cushionThick, lzEntry);
+    cornerShape.absarc(pcx, pcz, cornerCutR, aStartC, aEndC, false);
+    cornerShape.lineTo(-cornerCut, cushionThick);
+    cornerShape.closePath();
+
+    const castingBevel = 0.0035;
+    const cornerCastGeo = new THREE.ExtrudeGeometry(cornerShape, {
+      depth: railHeight + 0.006 - castingBevel * 2,
+      bevelEnabled: true,
+      bevelThickness: castingBevel,
+      bevelSize: 0.0025,
+      bevelSegments: 3
+    });
+
+    const cornerSpecs = [
+      { x:  halfL, z:  halfW, rotY: 0 },
+      { x:  halfL, z: -halfW, rotY: Math.PI / 2 },
+      { x: -halfL, z: -halfW, rotY: Math.PI },
+      { x: -halfL, z:  halfW, rotY: -Math.PI / 2 }
+    ];
+    for (const cs of cornerSpecs) {
+      const holder = new THREE.Group();
+      holder.position.set(cs.x, 0, cs.z);
+      holder.rotation.y = cs.rotY;
+      const castMesh = new THREE.Mesh(cornerCastGeo, castingMetalMat);
+      castMesh.rotation.x = Math.PI / 2;
+      castMesh.position.y = TABLE_SURFACE_Y + railHeight - castingBevel;
+      castMesh.castShadow = true;
+      castMesh.receiveShadow = true;
+      holder.add(castMesh);
+      this.tableGroup.add(holder);
+    }
+
+    // 2 個中袋齊平金屬鑄件護口（Flush U-Shape Side Castings）
+    const sideHoleR = t.sideCaptureR * 0.94;
+    const sideCutR = sideHoleR + 0.005;
+    const dzS = Math.min(sideCutR * 0.85, cushionThick - t.sideOffset);
+    const dxS = Math.sqrt(Math.max(1e-5, sideCutR * sideCutR - dzS * dzS));
+    const aRightS = Math.atan2(dzS, dxS);
+    const aLeftS = Math.atan2(dzS, -dxS);
+
+    const sideShape = new THREE.Shape();
+    sideShape.moveTo(-sideCut, borderW);
+    sideShape.lineTo(sideCut, borderW);
+    sideShape.lineTo(sideCut, cushionThick);
+    sideShape.lineTo(dxS, cushionThick);
+    sideShape.absarc(0, t.sideOffset, sideCutR, aRightS, aLeftS, false);
+    sideShape.lineTo(-sideCut, cushionThick);
+    sideShape.closePath();
+
+    const sideCastGeo = new THREE.ExtrudeGeometry(sideShape, {
+      depth: railHeight + 0.006 - castingBevel * 2,
+      bevelEnabled: true,
+      bevelThickness: castingBevel,
+      bevelSize: 0.0025,
+      bevelSegments: 3
+    });
+
+    for (const [sz, rotY] of [[halfW, 0], [-halfW, Math.PI]]) {
+      const holder = new THREE.Group();
+      holder.position.set(0, 0, sz);
+      holder.rotation.y = rotY;
+      const castMesh = new THREE.Mesh(sideCastGeo, castingMetalMat);
+      castMesh.rotation.x = Math.PI / 2;
+      castMesh.position.y = TABLE_SURFACE_Y + railHeight - castingBevel;
+      castMesh.castShadow = true;
+      castMesh.receiveShadow = true;
+      holder.add(castMesh);
+      this.tableGroup.add(holder);
+    }
+
+    // =========================================================================
+    // 5. 袋口深黑內膽、手縫真皮護口擋片 ＋ 編織棉線網兜／黃銅滑球軌（司諾克&黑八）或重型皮袋／回球盒（九球）
+    // =========================================================================
+    const netTex = (isSnooker || isChinese) ? this.createPocketNetTexture() : null;
+    const netMat = netTex ? new THREE.MeshStandardMaterial({
+      map: netTex,
+      transparent: true,
+      alphaTest: 0.15,
+      roughness: 0.88,
+      side: THREE.DoubleSide
+    }) : null;
+
+    for (const p of geom.pockets) {
+      const holeR = p.type === 'corner' ? cornerHoleR : sideHoleR;
+      const outAngle = p.type === 'corner'
+        ? Math.atan2(Math.sign(p.z), Math.sign(p.x))
+        : Math.atan2(p.z, 0);
+
+      // 實體中空深黑落球井（上方敞開無封蓋！讓你完整看見球越過石板袋沿滾入洞內並自由落體墜下）
+      const holeWell = new THREE.Mesh(
+        new THREE.CylinderGeometry(holeR, holeR * 0.90, 0.16, 28, 1, true),
+        new THREE.MeshBasicMaterial({ color: '#050608', side: THREE.BackSide })
+      );
+      holeWell.position.set(p.x, TABLE_SURFACE_Y - 0.08, p.z);
+      this.tableGroup.add(holeWell);
+
+      // 落球井底部深黑底板（在桌面下方 15.5cm 深處）
+      const holeFloor = new THREE.Mesh(new THREE.CircleGeometry(holeR * 0.90, 24), holeMat);
+      holeFloor.rotation.x = -Math.PI / 2;
+      holeFloor.position.set(p.x, TABLE_SURFACE_Y - 0.155, p.z);
+      this.tableGroup.add(holeFloor);
+
+      // 內嵌於金屬鑄件內圈的手縫深棕／黑真皮護口內襯（Leather Pocket Shield）
+      const shieldArc = p.type === 'corner' ? Math.PI * 1.18 : Math.PI * 1.04;
+      const shieldGeo = new THREE.CylinderGeometry(
+        holeR + 0.002, holeR + 0.001, railHeight + 0.012, 24, 1, true,
+        Math.PI / 2 - outAngle - shieldArc / 2, shieldArc
+      );
+      const shield = new THREE.Mesh(shieldGeo, leatherMat);
+      shield.position.set(p.x, TABLE_SURFACE_Y + railHeight * 0.36, p.z);
+      shield.material.side = THREE.DoubleSide;
+      this.tableGroup.add(shield);
+
+      if (isSnooker || isChinese) {
+        // 司諾克／中式黑八：手工真皮袋口套環 ＋ 懸掛式編織白棉線球袋網兜 ＋ 標誌性彎曲黃銅滑球軌！
+        const collar = new THREE.Mesh(
+          new THREE.CylinderGeometry(holeR * 1.04, holeR * 0.96, 0.055, 20),
+          leatherMat
+        );
+        collar.position.set(p.x, TABLE_SURFACE_Y - 0.085, p.z);
+        this.tableGroup.add(collar);
+
+        const netMesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(holeR * 0.94, holeR * 0.62, 0.165, 20, 1, true),
+          netMat
+        );
+        netMesh.position.set(p.x, TABLE_SURFACE_Y - 0.19, p.z);
+        this.tableGroup.add(netMesh);
+
+        const netBottom = new THREE.Mesh(
+          new THREE.CylinderGeometry(holeR * 0.62, holeR * 0.45, 0.032, 16),
+          leatherMat
+        );
+        netBottom.position.set(p.x, TABLE_SURFACE_Y - 0.28, p.z);
+        this.tableGroup.add(netBottom);
+
+        // 經典弧形雙條黃銅導球滑軌（Brass Ball Runner Track，從袋底向內斜滑）
+        const inDirX = -Math.cos(outAngle);
+        const inDirZ = -Math.sin(outAngle);
+        const perpX = -inDirZ;
+        const perpZ = inDirX;
+        for (const side of [-0.014, 0.014]) {
+          const curve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(p.x + perpX * side, TABLE_SURFACE_Y - 0.11, p.z + perpZ * side),
+            new THREE.Vector3(p.x + inDirX * 0.06 + perpX * side, TABLE_SURFACE_Y - 0.24, p.z + inDirZ * 0.06 + perpZ * side),
+            new THREE.Vector3(p.x + inDirX * 0.16 + perpX * side, TABLE_SURFACE_Y - 0.285, p.z + inDirZ * 0.16 + perpZ * side)
+          ]);
+          const railTube = new THREE.Mesh(new THREE.TubeGeometry(curve, 12, 0.0038, 8, false), castingMetalMat);
+          this.tableGroup.add(railTube);
+        }
+      } else {
+        // 美式九號球：深厚收腰模壓真皮落球筒（Drop Pocket Cup）
+        const dropCup = new THREE.Mesh(
+          new THREE.CylinderGeometry(holeR * 1.06, holeR * 0.74, 0.18, 20),
+          leatherMat
+        );
+        dropCup.position.set(p.x, TABLE_SURFACE_Y - 0.15, p.z);
+        dropCup.castShadow = true;
+        this.tableGroup.add(dropCup);
+      }
+    }
+
+    // =========================================================================
+    // 6. 建築感中空四壁內縮圍板（Recessed Hollow Apron — 讓 6 個落球井完全中空暢通！）
+    // =========================================================================
+    const outerL = t.length + borderW * 2;
+    const outerW = t.width + borderW * 2;
+    const apronL = outerL - 0.076; // 頂框四周懸出 3.8cm，同時內壁 100% 避開 6 個落球洞！
+    const apronW = outerW - 0.076;
+    const wallT = 0.024;
+    const apronCenterY = TABLE_SURFACE_Y - 0.034 - apronHeight / 2;
+
+    // 頂框下方深色暗槽（四面空心邊條，不遮擋落球洞）
+    const subMat = new THREE.MeshStandardMaterial({ color: '#140c09', roughness: 0.85 });
+    for (const sz of [-1, 1]) {
+      const sb = new THREE.Mesh(new THREE.BoxGeometry(apronL + 0.016, 0.028, wallT), subMat);
+      sb.position.set(0, TABLE_SURFACE_Y - 0.020, sz * (apronW / 2 - wallT / 2 + 0.008));
+      this.tableGroup.add(sb);
+    }
+    for (const sx of [-1, 1]) {
+      const sb = new THREE.Mesh(new THREE.BoxGeometry(wallT, 0.028, apronW + 0.016), subMat);
+      sb.position.set(sx * (apronL / 2 - wallT / 2 + 0.008), TABLE_SURFACE_Y - 0.020, 0);
+      this.tableGroup.add(sb);
+    }
+
+    // 精雕框格＆內嵌螺栓飾蓋實木四面圍板
+    const apronTex = this.createApronPanelTexture(t.railWood, isAmerican);
+    apronTex.wrapS = THREE.RepeatWrapping;
+    apronTex.wrapT = THREE.ClampToEdgeWrapping;
+    const apronLongTex = apronTex.clone();
+    apronLongTex.needsUpdate = true;
+    apronLongTex.repeat.set(isSnooker ? 4 : 3, 1);
+    const apronShortTex = apronTex.clone();
+    apronShortTex.needsUpdate = true;
+    apronShortTex.repeat.set(2, 1);
+
+    const apronLongMat = new THREE.MeshPhysicalMaterial({
+      map: apronLongTex, roughness: 0.34, metalness: 0.05, clearcoat: 0.48
+    });
+    const apronShortMat = new THREE.MeshPhysicalMaterial({
+      map: apronShortTex, roughness: 0.34, metalness: 0.05, clearcoat: 0.48
+    });
+
+    for (const sz of [-1, 1]) {
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(apronL, apronHeight, wallT), apronLongMat);
+      wall.position.set(0, apronCenterY, sz * (apronW / 2 - wallT / 2));
+      wall.castShadow = true;
+      wall.receiveShadow = true;
+      this.tableGroup.add(wall);
+    }
+    for (const sx of [-1, 1]) {
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(wallT, apronHeight, apronW - wallT * 2), apronShortMat);
+      wall.position.set(sx * (apronL / 2 - wallT / 2), apronCenterY, 0);
+      wall.castShadow = true;
+      wall.receiveShadow = true;
+      this.tableGroup.add(wall);
+    }
+
+    // 桌底封底木板（位於落球井底下方，從桌底仰望依然厚實完整）
+    const underSlateBottom = new THREE.Mesh(
+      new THREE.BoxGeometry(apronL - wallT * 2, 0.024, apronW - wallT * 2),
+      woodDarkMat
+    );
+    underSlateBottom.position.set(0, TABLE_SURFACE_Y - 0.034 - apronHeight + 0.018, 0);
+    this.tableGroup.add(underSlateBottom);
+
+    // 圍板下緣立體收邊木線條 ＋ 細膩金屬裝飾線（Molding & Metallic Trim）
+    const apronBottomY = TABLE_SURFACE_Y - 0.034 - apronHeight;
+    const lowerLip = new THREE.Mesh(
+      new THREE.BoxGeometry(apronL + 0.024, 0.026, apronW + 0.024),
+      woodMat
+    );
+    lowerLip.position.set(0, apronBottomY + 0.014, 0);
+    this.tableGroup.add(lowerLip);
+
+    const metalTrim = new THREE.Mesh(
+      new THREE.BoxGeometry(apronL + 0.030, 0.008, apronW + 0.030),
+      trimAccentMat
+    );
+    metalTrim.position.set(0, apronBottomY + 0.028, 0);
+    this.tableGroup.add(metalTrim);
+
+    // 桌底重型結構支撐大樑（Under-Slate Steel/Wood Stretcher Beams）
+    for (const sz of [-apronW * 0.28, apronW * 0.28]) {
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(apronL - 0.22, 0.075, 0.075), woodDarkMat);
+      beam.position.set(0, apronBottomY - 0.03, sz);
+      this.tableGroup.add(beam);
+    }
+
+    // 美式九號球專屬：底庫下方回球集球口（Ball Return Collector Box）
+    if (isAmerican) {
+      const retBox = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.13, 0.44), leatherMat);
+      retBox.position.set(apronL / 2 + 0.01, apronBottomY + 0.072, 0);
+      const retFrame = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.145, 0.465), castingMetalMat);
+      retFrame.position.set(apronL / 2 + 0.058, apronBottomY + 0.072, 0);
+      const retHole = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.095, 0.39), holeMat);
+      retHole.position.set(apronL / 2 + 0.062, apronBottomY + 0.072, 0);
+      this.tableGroup.add(retBox, retFrame, retHole);
+    }
+
+    // =========================================================================
+    // 三種模式專屬職業級桌腳架構（讓三張球桌一眼就能分辨！）
+    // =========================================================================
+    const legTopY = apronBottomY + 0.004;
+
+    if (isAmerican) {
+      // 【美式九號球 — Brunswick Gold Crown 標誌性雙柱拱門大底座（Twin Pedestal Bridges）】
+      const pedestalXs = [-halfL * 0.57, halfL * 0.57];
+      const pedSpanZ = apronW * 0.84;
+
+      for (const px of pedestalXs) {
+        const ped = new THREE.Group();
+        ped.position.set(px, 0, 0);
+
+        // 底部寬厚重型橫向底座大樑
+        const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.095, pedSpanZ), woodMat);
+        plinth.position.y = 0.088;
+        plinth.castShadow = true;
+        ped.add(plinth);
+
+        // 底座側面拉絲銀鎳飾板
+        const plinthTrim = new THREE.Mesh(new THREE.BoxGeometry(0.248, 0.018, pedSpanZ - 0.04), castingMetalMat);
+        plinthTrim.position.y = 0.092;
+        ped.add(plinthTrim);
+
+        // 兩根微斜建築感粗壯梯形支柱（由底座向上支撐石板框）
+        for (const side of [-1, 1]) {
+          const colH = legTopY - 0.11;
+          const col = new THREE.Mesh(new THREE.BoxGeometry(0.185, colH, 0.21), woodMat);
+          col.position.set(0, 0.11 + colH / 2, side * (pedSpanZ * 0.33));
+          col.rotation.x = side * 0.075;
+          col.castShadow = true;
+          ped.add(col);
+
+          // 支柱內側拉絲金屬直條裝飾
+          const colAccent = new THREE.Mesh(new THREE.BoxGeometry(0.192, colH * 0.78, 0.016), castingMetalMat);
+          colAccent.position.set(0, 0.11 + colH / 2, side * (pedSpanZ * 0.33));
+          ped.add(colAccent);
+
+          // 重型可調水平金屬大底腳盤
+          const levDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.084, 0.036, 22), castingMetalMat);
+          levDisc.position.set(0, 0.018, side * (pedSpanZ * 0.36));
+          const levStem = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.030, 18), woodDarkMat);
+          levStem.position.set(0, 0.042, side * (pedSpanZ * 0.36));
+          ped.add(levDisc, levStem);
+        }
+
+        // 中央水平拉桿結構橫樑
+        const crossTie = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.095, pedSpanZ * 0.56), woodDarkMat);
+        crossTie.position.y = legTopY * 0.58;
+        ped.add(crossTie);
+
+        this.tableGroup.add(ped);
+      }
+
+      // 連接兩座大底座的中央縱向主樑（增加厚重穩定感）
+      const centerBeam = new THREE.Mesh(new THREE.BoxGeometry(halfL * 1.14, 0.085, 0.16), woodDarkMat);
+      centerBeam.position.y = legTopY * 0.58;
+      this.tableGroup.add(centerBeam);
+
+    } else if (isChinese) {
+      // 【中式黑八 — 喬氏 Joy / 星牌重型 6 腳八角雕柱賽台】
+      const legH = legTopY - 0.036;
+      const legXs = [-halfL + 0.22, 0, halfL - 0.22];
+      const legZs = [-halfW + 0.06, halfW - 0.06];
+
+      const octGeo = new THREE.CylinderGeometry(0.086, 0.066, legH, 8);
+      const capGeo = new THREE.BoxGeometry(0.185, 0.085, 0.185);
+      const waistGeo = new THREE.CylinderGeometry(0.082, 0.082, 0.032, 8);
+      const footGeo = new THREE.CylinderGeometry(0.072, 0.082, 0.036, 20);
+
+      for (const lx of legXs) {
+        for (const lz of legZs) {
+          const g = new THREE.Group();
+          g.position.set(lx, 0, lz);
+
+          const shaft = new THREE.Mesh(octGeo, woodMat);
+          shaft.position.y = 0.036 + legH / 2;
+          shaft.rotation.y = Math.PI / 8;
+          shaft.castShadow = true;
+          g.add(shaft);
+
+          const capital = new THREE.Mesh(capGeo, woodDarkMat);
+          capital.position.y = legTopY - 0.042;
+          g.add(capital);
+
+          const waist = new THREE.Mesh(waistGeo, castingMetalMat);
+          waist.position.y = 0.036 + legH * 0.62;
+          waist.rotation.y = Math.PI / 8;
+          g.add(waist);
+
+          const foot = new THREE.Mesh(footGeo, castingMetalMat);
+          foot.position.y = 0.018;
+          g.add(foot);
+
+          this.tableGroup.add(g);
+        }
+      }
+
+    } else {
+      // 【司諾克 — Riley Aristocrat / 星牌 WST 古典車床直條溝槽大腳（6紅6腳 / 15紅12呎真8腳！）】
+      const legH = legTopY - 0.036;
+      const lathePts = [
+        new THREE.Vector2(0.058, 0),
+        new THREE.Vector2(0.068, legH * 0.07),
+        new THREE.Vector2(0.052, legH * 0.14),
+        new THREE.Vector2(0.076, legH * 0.28),
+        new THREE.Vector2(0.082, legH * 0.50),
+        new THREE.Vector2(0.066, legH * 0.68),
+        new THREE.Vector2(0.090, legH * 0.80),
+        new THREE.Vector2(0.076, legH * 0.89),
+        new THREE.Vector2(0.086, legH)
+      ];
+      const legGeo = new THREE.LatheGeometry(lathePts, 24);
+      const capGeo = new THREE.BoxGeometry(0.185, 0.085, 0.185);
+      const ferruleGeo = new THREE.CylinderGeometry(0.065, 0.078, 0.042, 22);
+      const brassRingGeo = new THREE.TorusGeometry(0.083, 0.008, 10, 22);
+      const ribGeo = new THREE.CylinderGeometry(0.0085, 0.007, legH * 0.44, 6);
+
+      // 15 紅標準 12 呎司諾克桌配 8 根腳（左右各 4 根），6 紅配 6 根腳！
+      const legXs = modeId === 'snooker15'
+        ? [-halfL + 0.22, -halfL * 0.34, halfL * 0.34, halfL - 0.22]
+        : [-halfL + 0.22, 0, halfL - 0.22];
+      const legZs = [-halfW + 0.06, halfW - 0.06];
+
+      for (const lx of legXs) {
+        for (const lz of legZs) {
+          const g = new THREE.Group();
+          g.position.set(lx, 0, lz);
+
+          const body = new THREE.Mesh(legGeo, woodMat);
+          body.position.y = 0.036;
+          body.castShadow = true;
+          g.add(body);
+
+          // 8 條古典直向浮雕溝槽線條（Fluted Column Ribs）
+          for (let k = 0; k < 8; k++) {
+            const a = (k / 8) * Math.PI * 2;
+            const rib = new THREE.Mesh(ribGeo, woodDarkMat);
+            rib.position.set(Math.cos(a) * 0.074, 0.036 + legH * 0.44, Math.sin(a) * 0.074);
+            g.add(rib);
+          }
+
+          const capital = new THREE.Mesh(capGeo, woodDarkMat);
+          capital.position.y = legTopY - 0.042;
+          g.add(capital);
+
+          const brassCollar = new THREE.Mesh(brassRingGeo, castingMetalMat);
+          brassCollar.rotation.x = Math.PI / 2;
+          brassCollar.position.y = 0.036 + legH * 0.80;
+          g.add(brassCollar);
+
+          const ferrule = new THREE.Mesh(ferruleGeo, castingMetalMat);
+          ferrule.position.y = 0.021;
+          g.add(ferrule);
+
+          this.tableGroup.add(g);
+        }
+      }
+    }
+
+    // 重建擺球區域高亮網格
+    this.rebuildPlacementOverlay();
+
+    // 調整吊燈距離以適配球桌長度
+    if (this.lampLights) {
+      const span = Math.max(0.85, t.length * 0.31);
+      this.lampLights[0].position.x = -span;
+      this.lampLights[0].target.position.x = -span * 0.65;
+      this.lampLights[1].position.x = span;
+      this.lampLights[1].target.position.x = span * 0.65;
+    }
+
+    // 調整預設軌道距離
+    this.orbitDist = Math.max(2.6, t.length * 1.05);
+  }
+
+  /**
+   * 製作含開球線／司諾克 D 區／細微絨布紋理的球呢貼圖
+   */
+  createFeltTexture(modeId) {
+    const mode = GAME_MODES[modeId];
+    const t = mode.table;
+    const feltPal = this.getActiveFeltPalette(modeId);
+    const W = 1024;
+    const H = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+
+    // 漸層底座（中心受光較亮，四邊稍暗）
+    const grad = ctx.createRadialGradient(W / 2, H / 2, 40, W / 2, H / 2, W * 0.62);
+    grad.addColorStop(0, feltPal.feltColor);
+    grad.addColorStop(1, feltPal.feltAccent);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // 精紡球呢定向織紋（模擬職業賽台 Simonis / Strachan 呢絨手感）
+    ctx.fillStyle = 'rgba(255,255,255,0.024)';
+    for (let i = 0; i < 8500; i++) {
+      ctx.fillRect(Math.random() * W, Math.random() * H, 3, 1);
+    }
+    ctx.fillStyle = 'rgba(0,0,0,0.028)';
+    for (let i = 0; i < 5000; i++) {
+      ctx.fillRect(Math.random() * W, Math.random() * H, 2, 1);
+    }
+
+    // 世界座標轉貼圖座標（匹配 6 孔挖洞石板 bedL = length+0.22, bedW = width+0.22）
+    const geom = getTableGeometry(modeId);
+    const bedL = t.length + 0.22;
+    const bedW = t.width + 0.22;
+    const toU = (x) => ((x + bedL / 2) / bedL) * W;
+    const toV = (z) => ((z + bedW / 2) / bedW) * H;
+
+    // 沿真實四條庫邊內側烘培懸空暗影（AO 暗邊，立體感精準貼齊庫邊鼻端！）
+    const edgeShade = 24;
+    const vTop = toV(-t.width / 2);
+    const vBot = toV(t.width / 2);
+    const uLeft = toU(-t.length / 2);
+    const uRight = toU(t.length / 2);
+
+    const topG = ctx.createLinearGradient(0, vTop, 0, vTop + edgeShade);
+    topG.addColorStop(0, 'rgba(0,0,0,0.44)');
+    topG.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = topG;
+    ctx.fillRect(uLeft, vTop, uRight - uLeft, edgeShade);
+
+    const botG = ctx.createLinearGradient(0, vBot, 0, vBot - edgeShade);
+    botG.addColorStop(0, 'rgba(0,0,0,0.44)');
+    botG.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = botG;
+    ctx.fillRect(uLeft, vBot - edgeShade, uRight - uLeft, edgeShade);
+
+    const leftG = ctx.createLinearGradient(uLeft, 0, uLeft + edgeShade, 0);
+    leftG.addColorStop(0, 'rgba(0,0,0,0.44)');
+    leftG.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = leftG;
+    ctx.fillRect(uLeft, vTop, edgeShade, vBot - vTop);
+
+    const rightG = ctx.createLinearGradient(uRight, 0, uRight - edgeShade, 0);
+    rightG.addColorStop(0, 'rgba(0,0,0,0.44)');
+    rightG.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = rightG;
+    ctx.fillRect(uRight - edgeShade, vTop, edgeShade, vBot - vTop);
+
+    // 置球點與開球區極輕微巧克白痕（自然使用痕跡）
+    ctx.fillStyle = 'rgba(215, 235, 255, 0.035)';
+    for (let i = 0; i < 45; i++) {
+      const rx = toU(t.footSpotX) + (Math.random() - 0.5) * 90;
+      const rz = toV(0) + (Math.random() - 0.5) * 90;
+      ctx.beginPath();
+      ctx.arc(rx, rz, 2 + Math.random() * 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.36)';
+    ctx.lineWidth = 2;
+
+    // 開球線（Head String / Baulk Line）
+    const hx = toU(t.headStringX);
+    ctx.beginPath();
+    ctx.moveTo(hx, toV(-t.width / 2));
+    ctx.lineTo(hx, toV(t.width / 2));
+    ctx.stroke();
+
+    // 司諾克專屬 D 區半圓與彩球點位
+    if (t.baulkD) {
+      const rPxX = (t.baulkD.radius / bedL) * W;
+      const rPxY = (t.baulkD.radius / bedW) * H;
+      ctx.beginPath();
+      ctx.ellipse(toU(t.baulkD.x), toV(0), rPxX, rPxY, 0, Math.PI * 0.5, Math.PI * 1.5);
+      ctx.stroke();
+
+      const spots = getSnookerSpots(modeId);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+      for (const sp of Object.values(spots)) {
+        ctx.beginPath();
+        ctx.arc(toU(sp.x), toV(sp.z), 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // 職業美式九球／中式黑八：黑底白芯賽用置球點貼紙（Foot Spot Sticker）＋中點＋開球點
+      const fx = toU(t.footSpotX);
+      const fy = toV(0);
+      ctx.fillStyle = 'rgba(12, 14, 18, 0.88)';
+      ctx.beginPath();
+      ctx.arc(fx, fy, 7.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(245, 245, 240, 0.92)';
+      ctx.beginPath();
+      ctx.arc(fx, fy, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+      for (const px of [0, t.headStringX]) {
+        ctx.beginPath();
+        ctx.arc(toU(px), toV(0), 3.0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 6 個石板落球口真實深黑開孔與斜切石板袋沿陰影（Pocket Shelf Drop Shading）
+    for (const p of geom.pockets) {
+      const pu = toU(p.x);
+      const pv = toV(p.z);
+      const rx = (p.r / bedL) * W;
+      const ry = (p.r / bedW) * H;
+      const shelfGrad = ctx.createRadialGradient(pu, pv, rx * 0.62, pu, pv, rx * 1.28);
+      shelfGrad.addColorStop(0, 'rgba(3, 4, 6, 0.96)');
+      shelfGrad.addColorStop(0.74, 'rgba(3, 4, 6, 0.92)');
+      shelfGrad.addColorStop(0.90, 'rgba(0, 0, 0, 0.45)');
+      shelfGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = shelfGrad;
+      ctx.beginPath();
+      ctx.ellipse(pu, pv, rx * 1.28, ry * 1.28, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    return tex;
+  }
+
+  /**
+   * 製作頂庫正中金屬賽事銘牌貼圖（模擬 Brunswick Gold Crown / Star / Riley 銘牌）
+   */
+  createNameplateTexture(modeId) {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    const isAmerican = modeId === 'nineball';
+
+    const bg = ctx.createLinearGradient(0, 0, 512, 128);
+    if (isAmerican) {
+      bg.addColorStop(0, '#c8d0da');
+      bg.addColorStop(0.5, '#eef2f6');
+      bg.addColorStop(1, '#9ca6b3');
+    } else {
+      bg.addColorStop(0, '#b58932');
+      bg.addColorStop(0.5, '#f2d382');
+      bg.addColorStop(1, '#9a6e22');
+    }
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 512, 128);
+
+    ctx.strokeStyle = 'rgba(20, 16, 12, 0.72)';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(10, 10, 492, 108);
+
+    ctx.fillStyle = '#141210';
+    ctx.font = '800 38px Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const title = isAmerican ? 'GOLD CROWN · PRO' : (modeId === 'eightball' ? 'CHAMPIONSHIP · 8' : 'ARISTOCRAT · WST');
+    ctx.fillText(title, 256, 66);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  /**
+   * 製作司諾克／中式黑八專用透明白棉線編織網兜貼圖（Braided Cotton Pocket Net）
+   */
+  createPocketNetTexture() {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, 256, 256);
+
+    // 菱形交叉編織棉繩（含微陰影立體繩結）
+    const step = 32;
+    for (let pass = 0; pass < 2; pass++) {
+      ctx.strokeStyle = pass === 0 ? 'rgba(28, 22, 16, 0.55)' : '#e8dec8';
+      ctx.lineWidth = pass === 0 ? 7 : 4.2;
+      const off = pass === 0 ? 2 : 0;
+      for (let i = -256; i <= 512; i += step) {
+        ctx.beginPath();
+        ctx.moveTo(i + off, 0);
+        ctx.lineTo(i + 256 + off, 256);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(i + off, 0);
+        ctx.lineTo(i - 256 + off, 256);
+        ctx.stroke();
+      }
+    }
+
+    // 交會處棉繩繩結點
+    ctx.fillStyle = '#f2e8d4';
+    for (let y = 0; y <= 256; y += step / 2) {
+      for (let x = 0; x <= 256; x += step / 2) {
+        if (((x + y) / (step / 2)) % 2 === 0) {
+          ctx.beginPath();
+          ctx.arc(x, y, 3.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(3, 1.5);
+    return tex;
+  }
+
+  /**
+   * 製作建築感實木圍板（Apron）內嵌雕花線板與金屬螺栓飾蓋貼圖
+   */
+  createApronPanelTexture(baseHex = '#3a2216', isAmerican = false) {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 256;
+    const ctx = c.getContext('2d');
+
+    ctx.fillStyle = baseHex;
+    ctx.fillRect(0, 0, 512, 256);
+
+    // 水平深木紋
+    for (let y = 0; y < 256; y += 2) {
+      const wave = Math.sin(y * 0.11) * 0.5 + 0.5;
+      ctx.fillStyle = wave > 0.5
+        ? `rgba(255, 200, 145, ${(wave - 0.5) * 0.10})`
+        : `rgba(0, 0, 0, ${(0.5 - wave) * 0.24})`;
+      ctx.fillRect(0, y, 512, 2);
+    }
+
+    // 經典內凹實木框格線板（Recessed Cabinet Panel Molding）
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+    ctx.fillRect(26, 36, 460, 184);
+    ctx.strokeStyle = 'rgba(255, 212, 165, 0.22)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(28, 38, 456, 180);
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.62)';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(42, 52, 428, 152);
+    ctx.fillStyle = baseHex;
+    ctx.fillRect(48, 58, 416, 140);
+
+    // 職業賽台標誌性外露金屬庫邊螺栓飾蓋（Rail Bolt Caps）
+    const boltColor = isAmerican ? '#c4cbd4' : '#d6a94e';
+    for (const bx of [118, 256, 394]) {
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.beginPath();
+      ctx.arc(bx, 128, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = boltColor;
+      ctx.beginPath();
+      ctx.arc(bx, 128, 8.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.beginPath();
+      ctx.arc(bx - 2.5, 125.5, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    return tex;
+  }
+
+  /**
+   * 製作程序化桃花心木／胡桃木實木紋理貼圖
+   */
+  createRailWoodTexture(baseHex = '#3a2216') {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 256;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = baseHex;
+    ctx.fillRect(0, 0, 512, 256);
+
+    // 流暢木纖維條紋
+    for (let y = 0; y < 256; y += 2) {
+      const wave = Math.sin(y * 0.09) * 0.5 + 0.5;
+      ctx.fillStyle = wave > 0.5
+        ? `rgba(255, 200, 140, ${(wave - 0.5) * 0.14})`
+        : `rgba(0, 0, 0, ${(0.5 - wave) * 0.24})`;
+      ctx.fillRect(0, y, 512, 2);
+    }
+    for (let i = 0; i < 60; i++) {
+      const y0 = Math.random() * 256;
+      ctx.strokeStyle = Math.random() > 0.45 ? 'rgba(0,0,0,0.16)' : 'rgba(255,210,160,0.08)';
+      ctx.lineWidth = 1 + Math.random() * 2.5;
+      ctx.beginPath();
+      ctx.moveTo(0, y0);
+      ctx.bezierCurveTo(170, y0 + (Math.random() - 0.5) * 16, 340, y0 + (Math.random() - 0.5) * 16, 512, y0);
+      ctx.stroke();
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    return tex;
+  }
+
+  createWoodFloorTexture() {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#1c1512';
+    ctx.fillRect(0, 0, 256, 256);
+    for (let row = 0; row < 4; row++) {
+      ctx.fillStyle = row % 2 === 0 ? '#231a15' : '#1d1511';
+      ctx.fillRect(0, row * 64 + 1, 256, 62);
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.fillRect((row * 90) % 256, row * 64, 2, 64);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  /**
+   * 製作球體底部的自然柔邊接觸陰影貼圖（取代生硬黑圓片）
+   */
+  createSoftShadowTexture() {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 60);
+    g.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
+    g.addColorStop(0.48, 'rgba(0, 0, 0, 0.36)');
+    g.addColorStop(0.82, 'rgba(0, 0, 0, 0.08)');
+    g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+    const tex = new THREE.CanvasTexture(c);
+    return tex;
+  }
+
+  /**
+   * 製作單顆球體的職業錦標賽級高清貼圖（象牙白樹脂底色、Aramith 雙環號碼圓框、Pro-Cup 六紅點母球）
+   */
+  getBallTexture(ball) {
+    const key = `${ball.kind}-${ball.number ?? 'x'}-${ball.color}-${ball.stripe ? 1 : 0}`;
+    if (this.ballTextureCache.has(key)) return this.ballTextureCache.get(key);
+
+    const W = 1024;
+    const H = 512;
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
+    const ctx = c.getContext('2d');
+
+    const ivory = '#f3ece0'; // 真實酚醛樹脂溫潤象牙白（非死白）
+
+    if (ball.kind === 'cue') {
+      ctx.fillStyle = ivory;
+      ctx.fillRect(0, 0, W, H);
+
+      // 極輕微樹脂珠光層次
+      const sheen = ctx.createLinearGradient(0, 0, 0, H);
+      sheen.addColorStop(0, 'rgba(255,255,255,0.14)');
+      sheen.addColorStop(0.5, 'rgba(240,230,210,0.0)');
+      sheen.addColorStop(1, 'rgba(180,168,148,0.12)');
+      ctx.fillStyle = sheen;
+      ctx.fillRect(0, 0, W, H);
+
+      // 職業 TV 賽球 Pro-Cup 六顆深紅點（清楚看見每一下推桿、拉桿與塞球自轉！）
+      ctx.fillStyle = '#b91c22';
+      const dots = [
+        [W * 0.25, H * 0.5], [W * 0.75, H * 0.5],
+        [W * 0.5, H * 0.5],  [W * 0.0, H * 0.5],
+        [W * 0.5, H * 0.16], [W * 0.5, H * 0.84]
+      ];
+      for (const [dx, dy] of dots) {
+        ctx.beginPath();
+        ctx.arc(dx, dy, 20, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (ball.kind === 'pool') {
+      if (ball.stripe) {
+        ctx.fillStyle = ivory;
+        ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = ball.color;
+        ctx.fillRect(0, H * 0.23, W, H * 0.54);
+        // 條紋邊緣極細陰影線增加立體烤漆層次
+        ctx.fillStyle = 'rgba(0,0,0,0.14)';
+        ctx.fillRect(0, H * 0.23, W, 3);
+        ctx.fillRect(0, H * 0.77 - 3, W, 3);
+      } else {
+        ctx.fillStyle = ball.color;
+        ctx.fillRect(0, 0, W, H);
+      }
+
+      // 雙面 Aramith 經典象牙圓框＋細黑外圈＋清晰號碼
+      for (const cx of [W * 0.25, W * 0.75]) {
+        ctx.fillStyle = ivory;
+        ctx.beginPath();
+        ctx.arc(cx, H * 0.5, 84, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = 'rgba(18, 20, 24, 0.42)';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(cx, H * 0.5, 80, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = '#101216';
+        ctx.font = '800 92px "Segoe UI", Arial, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(ball.number), cx, H * 0.515);
+
+        if (ball.number === 6 || ball.number === 9) {
+          ctx.fillRect(cx - 26, H * 0.5 + 45, 52, 7);
+        }
+      }
+    } else {
+      // 司諾克職業賽球：高飽和鏡面深色樹脂感
+      ctx.fillStyle = ball.color;
+      ctx.fillRect(0, 0, W, H);
+      const subtle = ctx.createLinearGradient(0, 0, 0, H);
+      subtle.addColorStop(0, 'rgba(255,255,255,0.08)');
+      subtle.addColorStop(0.5, 'rgba(255,255,255,0)');
+      subtle.addColorStop(1, 'rgba(0,0,0,0.12)');
+      ctx.fillStyle = subtle;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    this.ballTextureCache.set(key, tex);
+    return tex;
+  }
+
+  /**
+   * 製作手工鑲嵌四叉工藝球桿後把貼圖（支援經典楓木、碳纖維、王冠鑲金與英式手工桿）
+   */
+  createCueButtTexture(skin) {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = skin.buttColor;
+    ctx.fillRect(0, 0, 512, 128);
+
+    // 纏線握把紋理（中段）
+    ctx.fillStyle = skin.wrapColor;
+    ctx.fillRect(150, 0, 210, 128);
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    for (let x = 150; x < 360; x += 3) {
+      ctx.fillRect(x, 0, 1, 128);
+    }
+
+    // 四角經典手工尖叉鑲嵌（4-Point Splice Inlays）
+    ctx.fillStyle = skin.inlayColor;
+    for (let i = 0; i < 4; i++) {
+      const yMid = 16 + i * 32;
+      ctx.beginPath();
+      ctx.moveTo(150, yMid - 8);
+      ctx.lineTo(36, yMid);
+      ctx.lineTo(150, yMid + 8);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 尾部飾環
+    ctx.fillStyle = skin.inlayColor;
+    ctx.fillRect(468, 0, 10, 128);
+    ctx.fillRect(142, 0, 8, 128);
+    ctx.fillRect(360, 0, 8, 128);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  /**
+   * 建造精緻手工 3D 球桿模型（支援 4 種自訂高工藝皮膚即時切換！）
+   */
+  buildCueStick(skinId = 'classic') {
+    if (this.cueGroup) {
+      this.overlayGroup.remove(this.cueGroup);
+    }
+    this.cueSkinId = CUE_SKINS[skinId] ? skinId : 'classic';
+    const skin = CUE_SKINS[this.cueSkinId];
+    const group = new THREE.Group();
+    const cueLen = 1.46;
+
+    // 1. 精細前節（楓木／碳纖維黑科技／英式梣木）
+    const shaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0061, 0.0106, cueLen * 0.58, 20),
+      new THREE.MeshPhysicalMaterial({
+        color: skin.shaftColor,
+        roughness: this.cueSkinId === 'carbon' ? 0.28 : 0.24,
+        metalness: skin.metalness,
+        clearcoat: this.cueSkinId === 'carbon' ? 0.35 : 0.72
+      })
+    );
+    shaft.rotation.z = -Math.PI / 2;
+    shaft.position.x = -(cueLen * 0.29 + 0.016);
+    shaft.castShadow = true;
+    group.add(shaft);
+
+    // 2. 四叉鑲嵌工藝後把與亞麻纏線握把（第一人稱貼庫高架桿時自動淡出）
+    const buttTex = this.createCueButtTexture(skin);
+    const buttMat = new THREE.MeshPhysicalMaterial({
+      map: buttTex,
+      roughness: 0.28,
+      metalness: skin.metalness,
+      clearcoat: 0.65,
+      transparent: true,
+      opacity: 1
+    });
+    const butt = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0106, 0.0156, cueLen * 0.42, 20),
+      buttMat
+    );
+    butt.rotation.z = -Math.PI / 2;
+    butt.position.x = -(cueLen * 0.79 + 0.016);
+    butt.castShadow = true;
+    group.add(butt);
+
+    // 中輪黃銅／鈦合金接牙環
+    const ringMat = new THREE.MeshStandardMaterial({
+      color: skin.inlayColor,
+      metalness: 0.86,
+      roughness: 0.22,
+      transparent: true,
+      opacity: 1
+    });
+    const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.0112, 0.0112, 0.022, 18), ringMat);
+    ring.rotation.z = -Math.PI / 2;
+    ring.position.x = -(cueLen * 0.58 + 0.016);
+    group.add(ring);
+
+    // 橡膠防撞尾墊
+    const bumper = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0156, 0.014, 0.018, 16),
+      new THREE.MeshStandardMaterial({ color: '#111214', roughness: 0.9, transparent: true, opacity: 1 })
+    );
+    bumper.rotation.z = -Math.PI / 2;
+    bumper.position.x = -(cueLen + 0.022);
+    group.add(bumper);
+
+    this.cueButtMaterials = [buttMat, ringMat, bumper.material];
+
+    // 先角與藍色巧克多層皮頭
+    const ferrule = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0060, 0.0061, 0.015, 14),
+      new THREE.MeshStandardMaterial({ color: skin.ferruleColor, roughness: 0.25, metalness: this.cueSkinId === 'snooker' ? 0.75 : 0.1 })
+    );
+    ferrule.rotation.z = -Math.PI / 2;
+    ferrule.position.x = -0.011;
+    group.add(ferrule);
+
+    const tip = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0058, 0.0060, 0.006, 14),
+      new THREE.MeshStandardMaterial({ color: '#2b73bd', roughness: 0.85 })
+    );
+    tip.rotation.z = -Math.PI / 2;
+    tip.position.x = -0.003;
+    group.add(tip);
+
+    this.cueGroup = group;
+    this.overlayGroup.add(group);
+  }
+
+  setCueSkin(skinId) {
+    if (!CUE_SKINS[skinId] || this.cueSkinId === skinId) return;
+    this.buildCueStick(skinId);
+  }
+
+  /**
+   * 建造瞄準輔助線與幽靈球圈
+   */
+  buildAimHelpers() {
+    const makeLine = (color, opacity = 0.85) => {
+      const geo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+      const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity });
+      return new THREE.Line(geo, mat);
+    };
+
+    const mainLine = makeLine('#ffffff', 0.82);
+    const targetLine = makeLine('#45e6a8', 0.92);
+    const deflectLine = makeLine('#ffd166', 0.62);
+
+    const ghostRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.022, 0.029, 32),
+      new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.72, side: THREE.DoubleSide })
+    );
+    ghostRing.rotation.x = -Math.PI / 2;
+
+    this.aimObjects = { mainLine, targetLine, deflectLine, ghostRing };
+    this.overlayGroup.add(mainLine, targetLine, deflectLine, ghostRing);
+
+    // 中式黑八指定袋口（Call Pocket）發光金色信標環
+    this.calledPocketRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.068, 0.008, 10, 28),
+      new THREE.MeshBasicMaterial({ color: '#facc15', transparent: true, opacity: 0.9 })
+    );
+    this.calledPocketRing.rotation.x = Math.PI / 2;
+    this.calledPocketRing.visible = false;
+    this.overlayGroup.add(this.calledPocketRing);
+  }
+
+  setCalledPocket(pocketId) {
+    this.calledPocketId = pocketId || null;
+  }
+
+  /**
+   * 啟動精彩進球 0.4× 慢動作電影特寫重播！
+   */
+  startReplay(replayData, onEnd = null) {
+    if (!replayData?.frames || replayData.frames.length < 4) return;
+    this.replay = {
+      active: true,
+      data: replayData,
+      cursor: 0,
+      onEnd
+    };
+  }
+
+  stopReplay() {
+    if (!this.replay.active) return;
+    const cb = this.replay.onEnd;
+    this.replay = { active: false, data: null, cursor: 0, onEnd: null };
+    // 立即還原真實球局最終位置
+    if (this.latestBalls.length > 0) {
+      this.syncBalls(this.latestBalls, this.modeId, true);
+    }
+    if (typeof cb === 'function') cb();
+  }
+
+  /**
+   * 出桿瞬間噴出細緻真實巧克粉塵微粒（高力道開球／跳球時更有質感！）
+   */
+  spawnChalkDust(x, y, z, angle, power = 0.5) {
+    const count = Math.round(7 + power * 11);
+    const geo = new THREE.SphereGeometry(0.0042, 6, 6);
+    for (let i = 0; i < count; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: i % 3 === 0 ? '#bae6fd' : '#e2f1ff',
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false
+      });
+      const p = new THREE.Mesh(geo, mat);
+      p.position.set(x, y, z);
+      const spread = (Math.random() - 0.5) * 1.4;
+      const spd = (0.12 + Math.random() * 0.35) * (0.5 + power);
+      this.fxGroup.add(p);
+      this.dustParticles.push({
+        mesh: p,
+        vx: Math.cos(angle + spread) * spd,
+        vy: 0.08 + Math.random() * 0.28,
+        vz: Math.sin(angle + spread) * spd,
+        t: 0,
+        life: 0.45 + Math.random() * 0.35
+      });
+    }
+  }
+
+  /**
+   * 重建自由球擺放高亮區域與預覽母球
+   */
+  rebuildPlacementOverlay() {
+    if (this.placementMesh) {
+      this.overlayGroup.remove(this.placementMesh);
+      this.placementMesh.geometry.dispose();
+    }
+    if (this.ghostCueMesh) {
+      this.overlayGroup.remove(this.ghostCueMesh);
+    }
+
+    const mode = GAME_MODES[this.modeId];
+    const t = mode.table;
+    const R = t.ballRadius;
+
+    // 預設以平面建立，依 restriction 動態調整形狀
+    this.placementMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshBasicMaterial({
+        color: '#38bdf8',
+        transparent: true,
+        opacity: 0.16,
+        side: THREE.DoubleSide
+      })
+    );
+    this.placementMesh.rotation.x = -Math.PI / 2;
+    this.placementMesh.position.y = TABLE_SURFACE_Y + 0.0025;
+    this.placementMesh.visible = false;
+    this.overlayGroup.add(this.placementMesh);
+
+    this.ghostCueMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(R, 24, 18),
+      new THREE.MeshStandardMaterial({
+        color: '#67e8f9',
+        transparent: true,
+        opacity: 0.65,
+        roughness: 0.2
+      })
+    );
+    this.ghostCueMesh.visible = false;
+    this.overlayGroup.add(this.ghostCueMesh);
+  }
+
+  updatePlacementZoneGeometry(restriction) {
+    if (!this.placementMesh || !this.modeId) return;
+    const t = GAME_MODES[this.modeId].table;
+    const halfL = t.length / 2;
+    const halfW = t.width / 2;
+
+    this.placementMesh.geometry.dispose();
+    if (restriction === 'dzone' && t.baulkD) {
+      // D 區半圓
+      const shape = new THREE.Shape();
+      shape.absarc(0, 0, t.baulkD.radius, Math.PI * 0.5, Math.PI * 1.5, false);
+      shape.closePath();
+      this.placementMesh.geometry = new THREE.ShapeGeometry(shape, 36);
+      this.placementMesh.position.set(t.baulkD.x, TABLE_SURFACE_Y + 0.003, 0);
+    } else if (restriction === 'kitchen') {
+      const w = t.headStringX - (-halfL);
+      this.placementMesh.geometry = new THREE.PlaneGeometry(w, t.width - 0.02);
+      this.placementMesh.position.set(-halfL + w / 2, TABLE_SURFACE_Y + 0.003, 0);
+    } else {
+      this.placementMesh.geometry = new THREE.PlaneGeometry(t.length - 0.02, t.width - 0.02);
+      this.placementMesh.position.set(0, TABLE_SURFACE_Y + 0.003, 0);
+    }
+  }
+
+  /**
+   * 同步完整球組狀態（開局或切換模式時會自動建立對應網格）
+   */
+  syncBalls(balls, modeId, snapImmediate = false) {
+    if (modeId && modeId !== this.modeId) {
+      this.buildTable(modeId);
+      // 清除舊球體網格
+      for (const entry of this.ballMeshes.values()) {
+        this.ballsGroup.remove(entry.mesh);
+        this.ballsGroup.remove(entry.shadow);
+      }
+      this.ballMeshes.clear();
+    }
+
+    const R = GAME_MODES[this.modeId].table.ballRadius;
+    this.latestBalls = balls;
+
+    // 清除不在列表中的舊球
+    const activeIds = new Set(balls.map(b => b.id));
+    for (const [id, entry] of this.ballMeshes.entries()) {
+      if (!activeIds.has(id)) {
+        this.ballsGroup.remove(entry.mesh);
+        this.ballsGroup.remove(entry.shadow);
+        this.ballMeshes.delete(id);
+      }
+    }
+
+    for (const b of balls) {
+      let entry = this.ballMeshes.get(b.id);
+      if (!entry) {
+        const tex = this.getBallTexture(b);
+        // 職業酚醛樹脂材質（真實折射率 IOR 1.56＋鏡面清漆＋環境燈箱反射）
+        const mat = new THREE.MeshPhysicalMaterial({
+          map: tex,
+          roughness: 0.075,
+          metalness: 0.0,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.03,
+          ior: 1.56,
+          reflectivity: 0.92,
+          envMapIntensity: 1.35
+        });
+        const mesh = new THREE.Mesh(new THREE.SphereGeometry(R, 40, 30), mat);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+
+        // 柔邊漸層接觸陰影貼片（讓球體穩穩貼合球呢並帶出立體深度）
+        const shadow = new THREE.Mesh(
+          new THREE.PlaneGeometry(R * 2.65, R * 2.65),
+          new THREE.MeshBasicMaterial({
+            map: this.ballShadowTexture,
+            transparent: true,
+            depthWrite: false
+          })
+        );
+        shadow.rotation.x = -Math.PI / 2;
+        shadow.position.y = TABLE_SURFACE_Y + 0.0012;
+
+        this.ballsGroup.add(mesh, shadow);
+        entry = {
+          mesh,
+          shadow,
+          radius: R,
+          targetX: b.x,
+          targetY: b.y || 0,
+          targetZ: b.z,
+          currentY: b.y || 0,
+          vx: 0,
+          vz: 0,
+          ux: 0,
+          uz: 0,
+          wz: 0,
+          pocketed: b.pocketed
+        };
+        mesh.position.set(b.x, TABLE_SURFACE_Y + R + (b.y || 0), b.z);
+        shadow.position.set(b.x, TABLE_SURFACE_Y + 0.0012, b.z);
+        this.ballMeshes.set(b.id, entry);
+      }
+
+      const wasPocketed = entry.pocketed;
+      const prevVx = entry.vx;
+      const prevVz = entry.vz;
+
+      entry.targetX = b.x;
+      entry.targetY = b.y || 0;
+      entry.targetZ = b.z;
+      entry.vx = b.vx || 0;
+      entry.vz = b.vz || 0;
+      entry.ux = b.ux ?? (b.vx || 0);
+      entry.uz = b.uz ?? (b.vz || 0);
+      entry.wz = b.wz || 0;
+      entry.pocketed = Boolean(b.pocketed);
+
+      // 當這顆球剛從「在檯面上」轉為「進袋」時，保留它進袋瞬間的真實滾動動量，
+      // 啟動流暢的「越過袋沿滾進洞心 → 輕碰真皮袋壁 → 重力弧線墜落洞底」3D 進球動畫！
+      if (!wasPocketed && entry.pocketed && !snapImmediate) {
+        const geom = getTableGeometry(this.modeId);
+        const pk = geom.pockets.find(p => p.id === b.pocketId) || geom.pockets.reduce((best, p) => {
+          const d = Math.hypot(p.x - b.x, p.z - b.z);
+          return d < best.d ? { d, p } : best;
+        }, { d: Infinity, p: geom.pockets[0] }).p;
+        const holeR = (pk.type === 'corner' ? geom.table.cornerCaptureR : geom.table.sideCaptureR) * 0.94;
+        const dxToP = pk.x - entry.mesh.position.x;
+        const dzToP = pk.z - entry.mesh.position.z;
+        const distToP = Math.hypot(dxToP, dzToP) || 0.001;
+        const inSpd = Math.hypot(prevVx, prevVz);
+        // 確保輕球也有基本滾入速度，高速球保留真實撞袋壁動感
+        const launchVx = inSpd > 0.25 ? prevVx : (dxToP / distToP) * 0.55;
+        const launchVz = inSpd > 0.25 ? prevVz : (dzToP / distToP) * 0.55;
+        entry.dropAnim = {
+          active: true,
+          pocketX: pk.x,
+          pocketZ: pk.z,
+          holeR,
+          vx: launchVx,
+          vy: 0,
+          vz: launchVz
+        };
+      } else if (!entry.pocketed) {
+        entry.dropAnim = null;
+      }
+
+      if (snapImmediate) {
+        if (entry.pocketed && entry.dropAnim?.active) {
+          // 讓正在進袋下墜的球完整播完滾進洞底動畫，不被回合結算瞬間打斷消失！
+        } else {
+          entry.dropAnim = null;
+          entry.currentY = b.y || 0;
+          entry.mesh.position.set(b.x, TABLE_SURFACE_Y + R + entry.currentY, b.z);
+          entry.shadow.position.set(b.x, TABLE_SURFACE_Y + 0.0012, b.z);
+          entry.mesh.visible = !b.pocketed;
+          entry.shadow.visible = !b.pocketed;
+        }
+      }
+    }
+  }
+
+  /**
+   * 觸發球桿向前衝擊母球的出桿動畫（同步通知擊球選手人像做出完整出桿與隨揮動作）
+   */
+  triggerCueStrike(angle, power, shooterId = null, elevation = 0) {
+    const cue = this.latestBalls.find(b => b.id === 0);
+    if (!cue) return;
+    const elev = Math.max(this.currentCueElev || 0.085, (elevation || 0) * 1.12);
+    const R = GAME_MODES[this.modeId]?.table?.ballRadius || 0.028575;
+    this.cueStrikeAnim = {
+      active: true,
+      t: 0,
+      startPull: 0.04 + power * 0.36,
+      angle,
+      x: cue.x,
+      z: cue.z,
+      elev
+    };
+    // 擊球瞬間噴出細膩巧克粉霧！
+    this.spawnChalkDust(cue.x, TABLE_SURFACE_Y + R, cue.z, angle, power);
+    if (shooterId) {
+      const cosE = Math.cos(elev);
+      const dir = new THREE.Vector3(Math.cos(angle) * cosE, -Math.sin(elev), Math.sin(angle) * cosE).normalize();
+      const tipPos = new THREE.Vector3(cue.x, TABLE_SURFACE_Y + R, cue.z);
+      this.avatarManager.triggerShooterFollowThrough(shooterId, { tipPos, dir });
+    }
+  }
+
+  /**
+   * 動態計算球桿架桿仰角：確保球桿後節一律高於木質桌框，絕不穿模進桌子或庫邊
+   */
+  computeCueElevation(cueX, cueZ, angle, R, spinY = 0) {
+    const mode = GAME_MODES[this.modeId];
+    if (!mode) return 0.085;
+    const halfL = mode.table.length / 2;
+    const halfW = mode.table.width / 2;
+
+    // 沿球桿後方方向 (-cos, -sin) 計算母球到最近庫邊的水平距離
+    const bx = -Math.cos(angle);
+    const bz = -Math.sin(angle);
+    let dCushion = Infinity;
+    if (bx > 1e-5) dCushion = Math.min(dCushion, (halfL - cueX) / bx);
+    if (bx < -1e-5) dCushion = Math.min(dCushion, (-halfL - cueX) / bx);
+    if (bz > 1e-5) dCushion = Math.min(dCushion, (halfW - cueZ) / bz);
+    if (bz < -1e-5) dCushion = Math.min(dCushion, (-halfW - cueZ) / bz);
+    if (!Number.isFinite(dCushion) || dCushion < 0.05) dCushion = 0.05;
+
+    // 木框頂部高度 0.052m，以實際細前節半徑 (0.009m) 計算精準越框仰角，貼庫架高不穿框也不誇張上翹
+    const tipHeightAboveBed = R + spinY * R * 0.42;
+    const neededRise = Math.max(0.026, (0.052 - tipHeightAboveBed) + 0.012);
+    const rawElev = Math.atan2(neededRise, Math.max(0.14, dCushion));
+    return Math.max(0.068, Math.min(0.28, rawElev));
+  }
+
+  /**
+   * 觸發趣味巧克粉拋物線飛過桌面（純視覺特效）
+   */
+  spawnChalkToss(targetX, targetZ) {
+    const startAngle = Math.random() * Math.PI * 2;
+    const startPos = new THREE.Vector3(
+      Math.cos(startAngle) * 2.1,
+      TABLE_SURFACE_Y + 0.55,
+      Math.sin(startAngle) * 1.4
+    );
+    const endPos = new THREE.Vector3(targetX, TABLE_SURFACE_Y + 0.012, targetZ);
+
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.025, 0.025, 0.025),
+      new THREE.MeshStandardMaterial({ color: '#1e78d6', roughness: 0.85 })
+    );
+    mesh.position.copy(startPos);
+    this.fxGroup.add(mesh);
+
+    this.chalkFxList.push({
+      mesh,
+      startPos,
+      endPos,
+      t: 0,
+      duration: 0.65,
+      lifeAfter: 2.2
+    });
+  }
+
+  /**
+   * 將螢幕座標投影到球桌面座標 (x, z)
+   */
+  screenToTable(clientX, clientY) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    const hit = new THREE.Vector3();
+    if (this.raycaster.ray.intersectPlane(this.tablePlane, hit)) {
+      return { x: hit.x, z: hit.z };
+    }
+    return null;
+  }
+
+  setCameraMode(mode) {
+    this.cameraMode = mode;
+  }
+
+  setAimGuideMode(mode) {
+    this.aimGuideMode = mode;
+  }
+
+  setWalkPose(pose) {
+    if (!pose) return;
+    this.walkPose = { ...this.walkPose, ...pose };
+  }
+
+  syncMembers(members, modeId) {
+    this.avatarManager.syncMembers(members || [], modeId || this.modeId || 'nineball');
+  }
+
+  applyRemoteAvatarPose(pose) {
+    this.avatarManager.applyRemotePose(pose, this.modeId || 'nineball');
+  }
+
+  setRenderState({ phase, aim, showCue, isPlacing, placementRestriction, hoverPlacePos, avatarContext }) {
+    if (phase !== undefined) this.latestPhase = phase;
+    if (aim !== undefined) this.latestAim = aim;
+    if (showCue !== undefined) this.showCue = showCue;
+    if (isPlacing !== undefined) {
+      if (isPlacing && (!this.isPlacing || this.placementRestriction !== placementRestriction)) {
+        this.updatePlacementZoneGeometry(placementRestriction);
+      }
+      this.isPlacing = isPlacing;
+    }
+    if (placementRestriction !== undefined) this.placementRestriction = placementRestriction;
+    if (hoverPlacePos !== undefined) this.hoverPlacePos = hoverPlacePos;
+    if (avatarContext !== undefined) this.avatarContext = avatarContext;
+  }
+
+  /**
+   * 主渲染循環（每幀更新球體平滑插值、自轉、球桿、瞄準線與相機）
+   */
+  render(dt) {
+    const clampedDt = Math.min(dt, 0.05);
+    const mode = GAME_MODES[this.modeId];
+    if (!mode) return;
+    const R = mode.table.ballRadius;
+
+    // 0. 若正在播放精彩慢動作重播（0.4× 電影特寫追蹤鏡頭）
+    if (this.replay.active && this.replay.data) {
+      const frames = this.replay.data.frames;
+      this.replay.cursor += clampedDt * 30 * 0.40; // 0.4× 慢動作影格率
+      const idx = Math.min(frames.length - 1, Math.floor(this.replay.cursor));
+      const nextIdx = Math.min(frames.length - 1, idx + 1);
+      const frac = this.replay.cursor - idx;
+      const fA = frames[idx];
+      const fB = frames[nextIdx];
+
+      const focusPos = new THREE.Vector3(0, TABLE_SURFACE_Y, 0);
+      const trackId = this.replay.data.pottedIds?.[0] ?? 0;
+
+      for (const bA of fA) {
+        const bB = fB.find(b => b.id === bA.id) || bA;
+        const entry = this.ballMeshes.get(bA.id);
+        if (!entry) continue;
+
+        let bx = bA.x + (bB.x - bA.x) * frac;
+        let by = (bA.y || 0) + ((bB.y || 0) - (bA.y || 0)) * frac;
+        let bz = bA.z + (bB.z - bA.z) * frac;
+        let vis = true;
+        let showShadow = true;
+
+        if (bA.pocketed || bB.pocketed) {
+          // 找出該球第一次進袋的影格，播放流暢的 0.4× 慢動作滾進洞並重力墜落畫面！
+          let potIdx = idx;
+          while (potIdx > 0 && frames[potIdx - 1]?.find(x => x.id === bA.id)?.pocketed) {
+            potIdx--;
+          }
+          const preFrameBall = potIdx > 0 ? frames[potIdx - 1]?.find(x => x.id === bA.id) : null;
+          const elapsedSec = Math.max(0, (this.replay.cursor - potIdx) / 30);
+          const rollT = Math.min(1, elapsedSec / 0.14);
+          const startX = preFrameBall ? preFrameBall.x : bA.x;
+          const startZ = preFrameBall ? preFrameBall.z : bA.z;
+          bx = startX + (bA.x - startX) * rollT;
+          bz = startZ + (bA.z - startZ) * rollT;
+          by = -0.5 * 9.81 * elapsedSec * elapsedSec;
+          showShadow = rollT < 0.55;
+          vis = (TABLE_SURFACE_Y + R + by) > (TABLE_SURFACE_Y - 0.125);
+        }
+
+        entry.mesh.visible = vis;
+        entry.shadow.visible = vis && showShadow;
+        entry.mesh.position.set(bx, TABLE_SURFACE_Y + R + by, bz);
+        entry.shadow.position.set(bx, TABLE_SURFACE_Y + 0.0012, bz);
+        if (bA.id === trackId && vis) focusPos.set(bx, TABLE_SURFACE_Y + R + Math.max(-0.04, by), bz);
+      }
+
+      this.cueGroup.visible = false;
+      const orbitA = this.replay.data.angle + 0.65 + (idx / Math.max(1, frames.length)) * 0.45;
+      const camGoal = new THREE.Vector3(
+        focusPos.x - Math.cos(orbitA) * 1.15,
+        TABLE_SURFACE_Y + 0.52,
+        focusPos.z - Math.sin(orbitA) * 1.15
+      );
+      this.camPosCurrent.lerp(camGoal, Math.min(1, clampedDt * 6));
+      this.camTargetCurrent.lerp(focusPos, Math.min(1, clampedDt * 8));
+      this.camera.position.copy(this.camPosCurrent);
+      this.camera.lookAt(this.camTargetCurrent);
+      this.renderer.render(this.scene, this.camera);
+
+      if (this.replay.cursor >= frames.length + 12) {
+        this.stopReplay();
+      }
+      return;
+    }
+
+    // 1. 更新球體位置插值（含 3D 跳球高度 y 與動態投影陰影）與真實 3D 滾動旋轉
+    const rollAxis = new THREE.Vector3();
+    const deltaQuat = new THREE.Quaternion();
+    const upAxis = new THREE.Vector3(0, 1, 0);
+
+    for (const [id, entry] of this.ballMeshes.entries()) {
+      const m = entry.mesh;
+      if (entry.pocketed) {
+        if (m.visible) {
+          const da = entry.dropAnim;
+          if (da && da.active) {
+            const dxC = da.pocketX - m.position.x;
+            const dzC = da.pocketZ - m.position.z;
+            const distC = Math.hypot(dxC, dzC);
+
+            // 1. 袋沿微斜坡重力向袋心拉入，同時保留真實進球水平慣性
+            if (distC > 0.002) {
+              const pull = 3.8 * clampedDt;
+              da.vx += (dxC / distC) * pull;
+              da.vz += (dzC / distC) * pull;
+            }
+            const prevX = m.position.x;
+            const prevZ = m.position.z;
+            m.position.x += da.vx * clampedDt;
+            m.position.z += da.vz * clampedDt;
+
+            // 2. 撞擊洞內真皮後壁時逼真輕彈回洞心（再也不會穿出袋外或瞬間傳送！）
+            const relX = m.position.x - da.pocketX;
+            const relZ = m.position.z - da.pocketZ;
+            const relDist = Math.hypot(relX, relZ);
+            const maxWallR = Math.max(0.006, da.holeR - R * 0.72);
+            if (relDist > maxWallR && m.position.y < TABLE_SURFACE_Y + R * 0.92) {
+              const nx = relX / relDist;
+              const nz = relZ / relDist;
+              m.position.x = da.pocketX + nx * maxWallR;
+              m.position.z = da.pocketZ + nz * maxWallR;
+              const vn = da.vx * nx + da.vz * nz;
+              if (vn > 0) {
+                da.vx -= 1.28 * vn * nx;
+                da.vz -= 1.28 * vn * nz;
+              }
+              da.vx *= 0.62;
+              da.vz *= 0.62;
+            }
+
+            // 3. 球心越過實體洞口邊緣後開始承受真實 9.81 m/s² 重力弧線墜落！
+            const overHole = relDist < da.holeR - R * 0.08;
+            if (overHole) {
+              da.vy -= 9.81 * clampedDt;
+              m.position.y += da.vy * clampedDt;
+              entry.shadow.visible = false;
+            } else {
+              // 正在越過袋沿：球體略微前傾壓低並淡化陰影
+              m.position.y = Math.min(m.position.y, TABLE_SURFACE_Y + R - Math.max(0, (da.holeR + R * 0.25 - relDist) * 0.14));
+              entry.shadow.position.set(m.position.x, TABLE_SURFACE_Y + 0.0012, m.position.z);
+              entry.shadow.material.opacity = Math.max(0, (relDist - (da.holeR - R * 0.1)) / (R * 0.5));
+            }
+
+            // 4. 滾進與墜落途中持續自轉，動作自然流暢
+            const stepDx = m.position.x - prevX;
+            const stepDz = m.position.z - prevZ;
+            const stepDist = Math.hypot(stepDx, stepDz);
+            if (stepDist > 0.0001) {
+              rollAxis.set(stepDz / stepDist, 0, -stepDx / stepDist);
+              deltaQuat.setFromAxisAngle(rollAxis, stepDist / R);
+              m.quaternion.premultiply(deltaQuat);
+            }
+
+            if (m.position.y < TABLE_SURFACE_Y - 0.125) {
+              da.active = false;
+              m.visible = false;
+              entry.shadow.visible = false;
+            }
+          } else {
+            // 無動態資料時的保守下墜收尾
+            m.position.y -= clampedDt * 1.1;
+            entry.shadow.visible = false;
+            if (m.position.y < TABLE_SURFACE_Y - 0.11) {
+              m.visible = false;
+            }
+          }
+        }
+        continue;
+      }
+
+      if (!m.visible) {
+        m.visible = true;
+        entry.shadow.visible = true;
+        m.position.set(entry.targetX, TABLE_SURFACE_Y + R, entry.targetZ);
+      }
+
+      const prevX = m.position.x;
+      const prevZ = m.position.z;
+
+      // 平滑追蹤伺服器權威 3D 位置（支援跳球騰空拋物線高度 y！）
+      const lerpAlpha = Math.min(1, clampedDt * 28);
+      m.position.x += (entry.targetX - m.position.x) * lerpAlpha;
+      m.position.z += (entry.targetZ - m.position.z) * lerpAlpha;
+      entry.currentY += ((entry.targetY || 0) - (entry.currentY || 0)) * Math.min(1, clampedDt * 32);
+      m.position.y = TABLE_SURFACE_Y + R + entry.currentY;
+
+      entry.shadow.position.set(m.position.x, TABLE_SURFACE_Y + 0.0012, m.position.z);
+      const liftScale = 1 + entry.currentY * 2.4;
+      entry.shadow.scale.set(liftScale, liftScale, 1);
+      entry.shadow.material.opacity = Math.max(0.18, 1.0 - entry.currentY * 3.0);
+
+      // 依實際物理表面滾動速度 (ux, uz) 驅動四元數自轉（低桿拉桿時可見紅點劇烈倒轉！）
+      const uSpd = Math.hypot(entry.ux, entry.uz);
+      const dx = m.position.x - prevX;
+      const dz = m.position.z - prevZ;
+      const dist = Math.hypot(dx, dz);
+      if (uSpd > 0.03) {
+        const spinStep = uSpd * clampedDt;
+        rollAxis.set(entry.uz / uSpd, 0, -entry.ux / uSpd);
+        deltaQuat.setFromAxisAngle(rollAxis, spinStep / R);
+        m.quaternion.premultiply(deltaQuat);
+      } else if (dist > 0.0001) {
+        rollAxis.set(dz / dist, 0, -dx / dist);
+        deltaQuat.setFromAxisAngle(rollAxis, dist / R);
+        m.quaternion.premultiply(deltaQuat);
+      }
+      if (Math.abs(entry.wz) > 0.05) {
+        deltaQuat.setFromAxisAngle(upAxis, entry.wz * clampedDt * 1.5);
+        m.quaternion.premultiply(deltaQuat);
+      }
+    }
+
+    // 2. 更新球桿位置與拉桿／出桿動畫（同時計算 cueAnchor 供選手雙臂 IK 精準握桿！）
+    const cueBall = this.latestBalls.find(b => b.id === 0);
+    const cueMeshEntry = this.ballMeshes.get(0);
+    const cueX = cueMeshEntry ? cueMeshEntry.mesh.position.x : (cueBall ? cueBall.x : 0);
+    const cueZ = cueMeshEntry ? cueMeshEntry.mesh.position.z : (cueBall ? cueBall.z : 0);
+    let cueAnchor = null;
+
+    if (this.cueStrikeAnim.active) {
+      this.cueStrikeAnim.t += clampedDt;
+      const dur = 0.085;
+      const p = Math.min(1, this.cueStrikeAnim.t / dur);
+      // 爆發式前衝並延伸隨揮 14cm
+      const easeOut = 1 - Math.pow(1 - p, 2);
+      const pull = this.cueStrikeAnim.startPull * (1 - easeOut) - 0.14 * easeOut;
+      const elev = this.cueStrikeAnim.elev || 0.085;
+      const ang = this.cueStrikeAnim.angle;
+
+      this.cueGroup.visible = true;
+      this.cueGroup.position.set(this.cueStrikeAnim.x, TABLE_SURFACE_Y + R, this.cueStrikeAnim.z);
+      // 注意：球桿沿 -X 延伸，rotation.z 須為負值才會讓球桿後把向上抬起避開桌框！
+      this.cueGroup.rotation.set(0, -ang, -elev);
+      this.cueGroup.translateX(-(R + 0.008 + pull));
+
+      const cosE = Math.cos(elev);
+      cueAnchor = {
+        tipPos: new THREE.Vector3(this.cueStrikeAnim.x, TABLE_SURFACE_Y + R, this.cueStrikeAnim.z),
+        dir: new THREE.Vector3(Math.cos(ang) * cosE, -Math.sin(elev), Math.sin(ang) * cosE).normalize(),
+        pull,
+        power: 1,
+        isStriking: true
+      };
+
+      if (this.cueStrikeAnim.t >= dur + 0.30) {
+        this.cueStrikeAnim.active = false;
+      }
+    } else if (this.showCue && this.latestPhase === 'aiming' && cueBall && !cueBall.pocketed) {
+      const pull = 0.025 + this.latestAim.power * 0.36;
+      const ang = this.latestAim.angle;
+      const baseElev = this.computeCueElevation(cueX, cueZ, ang, R, this.latestAim.spinY);
+      const userElev = (this.latestAim.elevation || 0) * 1.12;
+      const elev = Math.max(baseElev, userElev);
+      this.currentCueElev = elev;
+
+      // 依高低桿／左右塞微調皮頭落點（世界座標，避免與仰角互相干擾）
+      const tipX = cueX - Math.sin(ang) * (this.latestAim.spinX * R * 0.42);
+      const tipZ = cueZ + Math.cos(ang) * (this.latestAim.spinX * R * 0.42);
+      const tipY = TABLE_SURFACE_Y + R + (this.latestAim.spinY * R * 0.42);
+
+      this.cueGroup.visible = true;
+      this.cueGroup.position.set(tipX, tipY, tipZ);
+      // 球桿沿 -X 延伸，rotation.z = -elev 讓後節自然抬高越過桌框，再沿桿身軸線向後拉桿
+      this.cueGroup.rotation.set(0, -ang, -elev);
+      this.cueGroup.translateX(-(R + pull));
+
+      const cosE = Math.cos(elev);
+      cueAnchor = {
+        tipPos: new THREE.Vector3(tipX, tipY, tipZ),
+        dir: new THREE.Vector3(Math.cos(ang) * cosE, -Math.sin(elev), Math.sin(ang) * cosE).normalize(),
+        pull,
+        power: this.latestAim.power,
+        isStriking: false
+      };
+    } else {
+      this.cueGroup.visible = false;
+    }
+
+    // 3. 更新瞄準輔助線
+    this.updateAimLines(cueBall, R);
+
+    // 4. 更新擺球高亮與預覽母球
+    this.placementMesh.visible = this.isPlacing;
+    if (this.isPlacing && this.hoverPlacePos) {
+      const valid = isValidCuePlacement(
+        this.latestBalls,
+        this.modeId,
+        this.hoverPlacePos.x,
+        this.hoverPlacePos.z,
+        this.placementRestriction
+      );
+      this.ghostCueMesh.visible = true;
+      this.ghostCueMesh.position.set(this.hoverPlacePos.x, TABLE_SURFACE_Y + R, this.hoverPlacePos.z);
+      this.ghostCueMesh.material.color.set(valid ? '#34d399' : '#f87171');
+    } else {
+      this.ghostCueMesh.visible = false;
+    }
+
+    // 5. 更新巧克粉飛舞特效
+    for (let i = this.chalkFxList.length - 1; i >= 0; i--) {
+      const fx = this.chalkFxList[i];
+      fx.t += clampedDt;
+      if (fx.t <= fx.duration) {
+        const u = fx.t / fx.duration;
+        fx.mesh.position.lerpVectors(fx.startPos, fx.endPos, u);
+        fx.mesh.position.y += Math.sin(u * Math.PI) * 0.55;
+        fx.mesh.rotation.x += clampedDt * 8;
+        fx.mesh.rotation.z += clampedDt * 6;
+      } else if (fx.t > fx.duration + fx.lifeAfter) {
+        this.fxGroup.remove(fx.mesh);
+        fx.mesh.geometry.dispose();
+        this.chalkFxList.splice(i, 1);
+      }
+    }
+
+    // 5.2 更新巧克粉塵微粒與中式黑八報袋金色信標環
+    for (let i = this.dustParticles.length - 1; i >= 0; i--) {
+      const dp = this.dustParticles[i];
+      dp.t += clampedDt;
+      if (dp.t >= dp.life) {
+        this.fxGroup.remove(dp.mesh);
+        dp.mesh.material.dispose();
+        this.dustParticles.splice(i, 1);
+      } else {
+        dp.mesh.position.x += dp.vx * clampedDt;
+        dp.mesh.position.y += dp.vy * clampedDt;
+        dp.mesh.position.z += dp.vz * clampedDt;
+        dp.vy -= 0.45 * clampedDt;
+        const u = dp.t / dp.life;
+        dp.mesh.material.opacity = (1 - u) * 0.55;
+        dp.mesh.scale.setScalar(1 + u * 2.2);
+      }
+    }
+
+    if (this.calledPocketRing) {
+      if (this.calledPocketId && this.modeId === 'eightball') {
+        const geom = getTableGeometry(this.modeId);
+        const pk = geom.pockets.find(p => p.id === this.calledPocketId);
+        if (pk) {
+          this.calledPocketRing.visible = true;
+          this.calledPocketRing.position.set(pk.x, TABLE_SURFACE_Y + 0.062, pk.z);
+          const pulse = 1 + Math.sin(performance.now() * 0.008) * 0.10;
+          this.calledPocketRing.scale.set(pulse, pulse, 1);
+        } else {
+          this.calledPocketRing.visible = false;
+        }
+      } else {
+        this.calledPocketRing.visible = false;
+      }
+    }
+
+    // 6. 先更新相機位置，再更新全場 3D 人像（讓近距鏡頭保護與 IK 握桿動作完全同步）
+    this.updateCamera(clampedDt, cueX, cueZ);
+
+    if (this.avatarContext) {
+      this.avatarManager.update(clampedDt, {
+        ...this.avatarContext,
+        modeId: this.modeId,
+        cameraMode: this.cameraMode,
+        cueBall,
+        cueAnchor,
+        cameraPos: this.camera.position
+      });
+    }
+
+    // 貼庫高架桿時在第一人稱瞄準視角自動淡化粗後把，讓球路與目標球 100% 清晰無遮擋（其他視角維持完全實體）
+    if (this.cueButtMaterials) {
+      const fadeButt = this.cameraMode === 'fp' && this.latestPhase === 'aiming' && (this.currentCueElev || 0) > 0.13;
+      const targetOp = fadeButt ? 0.14 : 1.0;
+      for (const m of this.cueButtMaterials) {
+        m.opacity = targetOp;
+      }
+    }
+
+    if (this.lampMeshGroup) {
+      this.lampMeshGroup.visible = !(this.cameraMode === 'top' || this.isPlacing || this.camera.position.y > 2.25);
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  updateAimLines(cueBall, R) {
+    const { mainLine, targetLine, deflectLine, ghostRing } = this.aimObjects;
+    const show = this.showCue && this.latestPhase === 'aiming' && cueBall && !cueBall.pocketed && this.aimGuideMode !== 'off';
+
+    if (!show) {
+      mainLine.visible = targetLine.visible = deflectLine.visible = ghostRing.visible = false;
+      return;
+    }
+
+    const preview = computeAimPreview(this.latestBalls, this.modeId, this.latestAim.angle);
+    if (!preview) {
+      mainLine.visible = targetLine.visible = deflectLine.visible = ghostRing.visible = false;
+      return;
+    }
+
+    const y = TABLE_SURFACE_Y + R * 0.55;
+    let endX = preview.ghostX;
+    let endZ = preview.ghostZ;
+
+    if (this.aimGuideMode === 'short') {
+      const dx = endX - preview.startX;
+      const dz = endZ - preview.startZ;
+      const dist = Math.hypot(dx, dz);
+      const maxLen = 0.52;
+      if (dist > maxLen) {
+        endX = preview.startX + (dx / dist) * maxLen;
+        endZ = preview.startZ + (dz / dist) * maxLen;
+      }
+    }
+
+    mainLine.visible = true;
+    mainLine.geometry.setFromPoints([
+      new THREE.Vector3(preview.startX, y, preview.startZ),
+      new THREE.Vector3(endX, y, endZ)
+    ]);
+
+    if (this.aimGuideMode === 'full') {
+      ghostRing.visible = true;
+      ghostRing.position.set(preview.ghostX, TABLE_SURFACE_Y + 0.004, preview.ghostZ);
+      const scale = R / 0.028575;
+      ghostRing.scale.set(scale, scale, 1);
+
+      if (preview.targetDir && preview.hitBallX !== null) {
+        const tLen = 0.36;
+        targetLine.visible = true;
+        targetLine.geometry.setFromPoints([
+          new THREE.Vector3(preview.hitBallX, y, preview.hitBallZ),
+          new THREE.Vector3(
+            preview.hitBallX + preview.targetDir.x * tLen,
+            y,
+            preview.hitBallZ + preview.targetDir.z * tLen
+          )
+        ]);
+      } else {
+        targetLine.visible = false;
+      }
+
+      if (preview.cueDeflectDir) {
+        const dLen = 0.22;
+        deflectLine.visible = true;
+        deflectLine.geometry.setFromPoints([
+          new THREE.Vector3(preview.ghostX, y, preview.ghostZ),
+          new THREE.Vector3(
+            preview.ghostX + preview.cueDeflectDir.x * dLen,
+            y,
+            preview.ghostZ + preview.cueDeflectDir.z * dLen
+          )
+        ]);
+      } else {
+        deflectLine.visible = false;
+      }
+    } else {
+      ghostRing.visible = false;
+      targetLine.visible = false;
+      deflectLine.visible = false;
+    }
+  }
+
+  updateCamera(dt, cueX, cueZ) {
+    const t = GAME_MODES[this.modeId].table;
+    const desiredPos = new THREE.Vector3();
+    const desiredTarget = new THREE.Vector3();
+
+    if (this.cameraMode === 'top' || this.isPlacing) {
+      // 高空俯視角：依螢幕長寬比動態計算高度，確保 6 個袋口與整張球桌在任何視窗比例都能完整呈現
+      const halfFovTan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
+      const aspect = Math.max(0.5, this.camera.aspect);
+      const hByW = (t.width + 0.72) / (2 * halfFovTan);
+      const hByL = (t.length + 0.85) / (2 * halfFovTan * aspect);
+      const height = Math.max(hByW, hByL);
+      desiredPos.set(0, TABLE_SURFACE_Y + height, 0.001);
+      desiredTarget.set(0, TABLE_SURFACE_Y, 0);
+    } else if (this.cameraMode === 'walk') {
+      // 第一人稱自由走動觀察模式（WASD 繞桌走動、滑鼠環顧、滾輪／C 鍵蹲低看球路）
+      const wp = this.walkPose;
+      desiredPos.set(wp.x, wp.eyeY, wp.z);
+      const lookDist = 2.0;
+      const cosP = Math.cos(wp.pitch);
+      desiredTarget.set(
+        wp.x + Math.cos(wp.yaw) * cosP * lookDist,
+        wp.eyeY + Math.sin(wp.pitch) * lookDist,
+        wp.z + Math.sin(wp.yaw) * cosP * lookDist
+      );
+    } else if (this.cameraMode === 'fp') {
+      if (this.latestPhase === 'simulating') {
+        // 球在滾動時拉高稍微退後，方便觀賞整場走位
+        const backDist = Math.max(1.85, t.length * 0.65);
+        desiredPos.set(
+          cueX - Math.cos(this.latestAim.angle) * backDist,
+          TABLE_SURFACE_Y + 1.12,
+          cueZ - Math.sin(this.latestAim.angle) * backDist
+        );
+        desiredTarget.set(0, TABLE_SURFACE_Y, 0);
+      } else {
+        // 第一人稱低角度俯身瞄準視角：
+        // 鏡頭固定維持在球桿後把之前 (dist ≈ 1.08~1.22m)，且視線俯角永遠大於球桿仰角，
+        // 即使母球緊貼庫邊（貼庫球）高架桿，球桿也只會出現在畫面最下方，絕不遮擋母球與目標球！
+        const elev = this.currentCueElev || 0.075;
+        const elevForCam = Math.min(0.45, elev);
+        const R = t.ballRadius;
+        const dist = 1.08 + Math.min(0.18, this.fpElevation * 0.22);
+        const cueHeightAtCam = R + (R + dist + 0.10) * Math.tan(elevForCam);
+        const camElev = Math.max(this.fpElevation, cueHeightAtCam + 0.22);
+        desiredPos.set(
+          cueX - Math.cos(this.latestAim.angle) * dist,
+          TABLE_SURFACE_Y + camElev,
+          cueZ - Math.sin(this.latestAim.angle) * dist
+        );
+        desiredTarget.set(
+          cueX + Math.cos(this.latestAim.angle) * 0.72,
+          TABLE_SURFACE_Y + 0.02,
+          cueZ + Math.sin(this.latestAim.angle) * 0.72
+        );
+      }
+    } else {
+      // 3D 自由軌道視角
+      const clampedPitch = Math.max(0.18, Math.min(1.42, this.orbitPitch));
+      const rH = Math.cos(clampedPitch) * this.orbitDist;
+      desiredPos.set(
+        Math.cos(this.orbitYaw) * rH,
+        TABLE_SURFACE_Y + Math.sin(clampedPitch) * this.orbitDist,
+        Math.sin(this.orbitYaw) * rH
+      );
+      desiredTarget.set(0, TABLE_SURFACE_Y, 0);
+    }
+
+    const alpha = Math.min(1, dt * 8.5);
+    this.camPosCurrent.lerp(desiredPos, alpha);
+    this.camTargetCurrent.lerp(desiredTarget, alpha);
+    this.camera.position.copy(this.camPosCurrent);
+    this.camera.lookAt(this.camTargetCurrent);
+  }
+}

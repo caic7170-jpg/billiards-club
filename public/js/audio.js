@@ -1,0 +1,374 @@
+/**
+ * 程式化撞球音效引擎（Web Audio API）
+ * 無須下載音檔即可合成逼真的：出桿皮頭撞擊聲、酚醛樹脂撞球清脆碰撞聲、庫邊低沉回彈聲、進袋滾落聲與勝場提示音
+ */
+export class SoundEngine {
+  constructor() {
+    this.ctx = null;
+    this.muted = false;
+    this.bgmEnabled = false;
+    this.bgmTimer = null;
+    this.bgmStep = 0;
+    this.rollGain = null;
+    this.lastBallHitTs = 0;
+    this.lastRailHitTs = 0;
+  }
+
+  ensureContext() {
+    if (this.muted) return null;
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      this.ctx = new AudioCtx();
+      this.initRollingNoise();
+    }
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+    return this.ctx;
+  }
+
+  /**
+   * 建立球在精紡球呢上滾動的細膩低頻沙沙聲（依球速即時調整音量）
+   */
+  initRollingNoise() {
+    if (!this.ctx || this.rollGain) return;
+    const len = this.ctx.sampleRate * 2;
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    let b0 = 0, b1 = 0, b2 = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.997 * b0 + white * 0.029;
+      b1 = 0.985 * b1 + white * 0.032;
+      b2 = 0.950 * b2 + white * 0.048;
+      data[i] = (b0 + b1 + b2) * 0.35;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 340;
+    bp.Q.value = 0.9;
+
+    const gain = this.ctx.createGain();
+    gain.gain.value = 0;
+    src.connect(bp).connect(gain).connect(this.ctx.destination);
+    src.start();
+    this.rollGain = gain;
+  }
+
+  /**
+   * 依當前場上滾動總速度平滑更新球呢摩擦聲
+   */
+  updateRollingSound(totalSpeed = 0) {
+    if (!this.ctx || !this.rollGain) return;
+    const target = this.muted ? 0 : Math.min(0.11, Math.max(0, (totalSpeed - 0.12) * 0.018));
+    this.rollGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.05);
+  }
+
+  /**
+   * 切換微醺暗黑酒館爵士背景音樂（Web Audio 即時合成低音提琴 Walking Bass ＋ 電鋼琴和弦）
+   */
+  toggleBGM() {
+    this.bgmEnabled = !this.bgmEnabled;
+    if (this.bgmEnabled) {
+      this.startJazzBGM();
+    } else {
+      this.stopJazzBGM();
+    }
+    return this.bgmEnabled;
+  }
+
+  startJazzBGM() {
+    this.stopJazzBGM();
+    if (!this.bgmEnabled || this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    // 經典 II-V-I-VI 暗黑酒館爵士進行：Dm9 → G13 → Cmaj9 → A7b13
+    const progression = [
+      { bass: [73.42, 87.31, 98.00, 110.00], chord: [293.66, 349.23, 440.00, 523.25, 659.25] }, // Dm9
+      { bass: [98.00, 123.47, 146.83, 130.81], chord: [246.94, 329.63, 349.23, 440.00] },       // G13
+      { bass: [65.41, 82.41, 98.00, 116.54], chord: [261.63, 329.63, 392.00, 493.88, 587.33] }, // Cmaj9
+      { bass: [110.00, 98.00, 87.31, 82.41], chord: [277.18, 349.23, 392.00, 493.88] }          // A7alt
+    ];
+
+    const beatMs = 690; // 慵懶 ~87 BPM
+    const playBeat = () => {
+      if (!this.bgmEnabled || this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const barIdx = Math.floor(this.bgmStep / 4) % progression.length;
+      const beatInBar = this.bgmStep % 4;
+      const bar = progression[barIdx];
+
+      // 1. 撥弦低音提琴（Walking Double Bass）
+      const bassFreq = bar.bass[beatInBar];
+      const bOsc = this.ctx.createOscillator();
+      bOsc.type = 'triangle';
+      bOsc.frequency.setValueAtTime(bassFreq, now);
+      const bLp = this.ctx.createBiquadFilter();
+      bLp.type = 'lowpass';
+      bLp.frequency.setValueAtTime(280, now);
+      const bGain = this.ctx.createGain();
+      bGain.gain.setValueAtTime(0.001, now);
+      bGain.gain.linearRampToValueAtTime(0.085, now + 0.025);
+      bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
+      bOsc.connect(bLp).connect(bGain).connect(this.ctx.destination);
+      bOsc.start(now);
+      bOsc.stop(now + 0.65);
+
+      // 2. 溫暖 Rhodes 電鋼琴和弦（每小節第 1 拍與偶爾第 3 拍切分輕點）
+      if (beatInBar === 0 || (beatInBar === 2 && barIdx % 2 === 1)) {
+        for (const freq of bar.chord) {
+          const osc = this.ctx.createOscillator();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, now);
+          const g = this.ctx.createGain();
+          g.gain.setValueAtTime(0.001, now);
+          g.gain.linearRampToValueAtTime(0.015, now + 0.04);
+          g.gain.exponentialRampToValueAtTime(0.0008, now + 1.85);
+          osc.connect(g).connect(this.ctx.destination);
+          osc.start(now);
+          osc.stop(now + 1.9);
+        }
+      }
+
+      // 3. 極輕爵士銅鈸刷奏點綴
+      if (beatInBar === 1 || beatInBar === 3) {
+        const dur = 0.08;
+        const nBuf = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * dur), this.ctx.sampleRate);
+        const nd = nBuf.getChannelData(0);
+        for (let i = 0; i < nd.length; i++) nd[i] = (Math.random() * 2 - 1) * Math.exp(-i / (this.ctx.sampleRate * 0.02));
+        const nSrc = this.ctx.createBufferSource();
+        nSrc.buffer = nBuf;
+        const hp = this.ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = 6200;
+        const ng = this.ctx.createGain();
+        ng.gain.value = 0.012;
+        nSrc.connect(hp).connect(ng).connect(this.ctx.destination);
+        nSrc.start(now);
+      }
+
+      this.bgmStep += 1;
+    };
+
+    playBeat();
+    this.bgmTimer = setInterval(playBeat, beatMs);
+  }
+
+  stopJazzBGM() {
+    if (this.bgmTimer) {
+      clearInterval(this.bgmTimer);
+      this.bgmTimer = null;
+    }
+  }
+
+  setMuted(muted) {
+    this.muted = Boolean(muted);
+    if (this.muted) {
+      this.stopJazzBGM();
+      this.updateRollingSound(0);
+    } else if (this.bgmEnabled) {
+      this.startJazzBGM();
+    }
+  }
+
+  /**
+   * 球桿擊打母球的沉實「咚/噠」聲
+   */
+  playCueStrike(power = 0.5) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const gainVal = Math.max(0.12, Math.min(0.65, 0.14 + power * 0.52));
+
+    // 短促皮頭衝擊雜訊
+    const dur = 0.045;
+    const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) {
+      const env = Math.exp(-i / (ctx.sampleRate * 0.008));
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1100 + power * 700, now);
+    filter.Q.setValueAtTime(1.8, now);
+
+    const g1 = ctx.createGain();
+    g1.gain.setValueAtTime(gainVal, now);
+    g1.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    noise.connect(filter).connect(g1).connect(ctx.destination);
+    noise.start(now);
+
+    // 木質球桿共振低頻
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(220 + power * 90, now);
+    osc.frequency.exponentialRampToValueAtTime(95, now + 0.055);
+    const g2 = ctx.createGain();
+    g2.gain.setValueAtTime(gainVal * 0.7, now);
+    g2.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    osc.connect(g2).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.065);
+  }
+
+  /**
+   * 酚醛樹脂球體清脆「喀！」撞擊聲
+   */
+  playBallHit(intensity = 1.0) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastBallHitTs < 18) return;
+    this.lastBallHitTs = nowMs;
+
+    const now = ctx.currentTime;
+    const norm = Math.max(0.04, Math.min(1, intensity / 4.2));
+    const vol = 0.06 + norm * 0.52;
+
+    // 高頻雙共振峰模擬樹脂球清脆敲擊
+    const freqs = [2680 + Math.random() * 240, 5120 + Math.random() * 400];
+    for (let i = 0; i < freqs.length; i++) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freqs[i], now);
+      osc.frequency.exponentialRampToValueAtTime(freqs[i] * 0.86, now + 0.028);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(vol * (i === 0 ? 0.65 : 0.35), now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+
+      osc.connect(g).connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.035);
+    }
+
+    // 微量瞬態敲擊聲
+    const dur = 0.016;
+    const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) {
+      d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.0025));
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(2200, now);
+    const gn = ctx.createGain();
+    gn.gain.setValueAtTime(vol * 0.55, now);
+    src.connect(hp).connect(gn).connect(ctx.destination);
+    src.start(now);
+  }
+
+  /**
+   * 撞擊橡膠庫邊的低沉回彈聲
+   */
+  playRailHit(intensity = 1.0) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastRailHitTs < 30) return;
+    this.lastRailHitTs = nowMs;
+
+    const now = ctx.currentTime;
+    const norm = Math.max(0.05, Math.min(1, intensity / 3.8));
+    const vol = 0.05 + norm * 0.38;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(145 + norm * 45, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.085);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(vol, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+
+    osc.connect(g).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.095);
+  }
+
+  /**
+   * 球落袋滾入球軌的悶響與碰撞聲
+   */
+  playPocketDrop() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const times = [0, 0.065, 0.145];
+    const freqs = [210, 140, 105];
+    const gains = [0.24, 0.18, 0.12];
+
+    for (let i = 0; i < times.length; i++) {
+      const t = now + times[i];
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freqs[i], t);
+      osc.frequency.exponentialRampToValueAtTime(freqs[i] * 0.55, t + 0.07);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(gains[i], t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
+
+      osc.connect(g).connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.08);
+    }
+  }
+
+  /**
+   * 獲勝和弦音效
+   */
+  playWinFanfare() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((f, idx) => {
+      const t = now + idx * 0.09;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, t);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.14, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.36);
+    });
+  }
+
+  /**
+   * 犯規提示音
+   */
+  playFoulTone() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(210, now);
+    osc.frequency.linearRampToValueAtTime(140, now + 0.22);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(520, now);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.12, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    osc.connect(lp).connect(g).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.25);
+  }
+}
