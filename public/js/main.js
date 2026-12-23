@@ -4,7 +4,7 @@
 import { BilliardsScene3D, FELT_THEMES } from './scene3d.js';
 import { SoundEngine } from './audio.js';
 import { UIController } from './ui.js';
-import { CUE_SKINS, clampAvatarPosition, getDefaultAvatarPose } from '/shared/constants.js';
+import { CUE_SKINS, getTableGeometry, clampAvatarPosition, getDefaultAvatarPose } from '/shared/constants.js';
 import { isValidCuePlacement } from '/shared/physics.js';
 import { getLowestNineBall } from '/shared/rules.js';
 
@@ -25,6 +25,45 @@ let wasMyTurnLastState = null;
 let wasWalkingLastFrame = false;
 let lastSelectedTaunt = 'beckon';
 let crouchStandReturning = false;
+let focusZoomToggled = false;
+let nudgeHoldDir = 0;
+let targetCycleIdx = 0;
+
+// 完整持久化玩家偏好設定（自動記憶於 localStorage，重開頁面一樣順手！）
+const PREFS_KEY = 'billiards_club_prefs_v2';
+const DEFAULT_PREFS = {
+  highQuality: true,
+  feltTheme: 'default',
+  cueSkin: 'classic',
+  hatStyle: 'fedora',
+  colorIndex: 0,
+  aimGuide: 'full',
+  mouseSens: 1.0,
+  keySens: 1.0,
+  shiftFactor: 0.12,
+  chargeSpeed: 1.0,
+  sfxVolume: 90,
+  bgmVolume: 65,
+  bgmEnabled: false,
+  autoReplay: true,
+  showMinimap: true,
+  showHint: true,
+  playerName: ''
+};
+
+function loadPrefs() {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    return raw ? { ...DEFAULT_PREFS, ...JSON.parse(raw) } : { ...DEFAULT_PREFS };
+  } catch {
+    return { ...DEFAULT_PREFS };
+  }
+}
+
+let prefs = loadPrefs();
+function savePrefs() {
+  try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* ignore */ }
+}
 
 // 本地瞄準與蓄力狀態
 const aim = {
@@ -100,6 +139,7 @@ const ui = new UIController({
   onCreateRoom(opts) {
     ui.showHomeError('');
     sound.ensureContext();
+    if (opts.playerName) applyPrefsPatch({ playerName: opts.playerName });
     socket.emit('create_room', opts, (res) => {
       if (!res?.ok) ui.showHomeError(res?.error || '建立房間失敗');
     });
@@ -107,6 +147,7 @@ const ui = new UIController({
   onJoinRoom(opts) {
     ui.showHomeError('');
     sound.ensureContext();
+    if (opts.playerName) applyPrefsPatch({ playerName: opts.playerName });
     if (!opts.code || !opts.code.trim()) {
       ui.showHomeError('請先輸入 4 碼房間代碼');
       return;
@@ -165,6 +206,45 @@ const ui = new UIController({
     lastSelectedTaunt = tauntId || 'beckon';
     socket.emit('avatar_taunt', { tauntId: lastSelectedTaunt });
   },
+  onChalkRub() {
+    sound.ensureContext();
+    socket.emit('chalk_rub');
+  },
+  onUpdatePref(patch) {
+    applyPrefsPatch(patch);
+  },
+  onResetPrefs() {
+    prefs = { ...DEFAULT_PREFS };
+    savePrefs();
+    applyAllPrefs(true);
+    ui.showToast('↺ 已恢復所有預設設定');
+  },
+  onNudgeStep(dir) {
+    if (!canShootNow()) return;
+    // 單擊超精密步進：精準微調 0.10° (0.001745 rad)！
+    aim.angle += dir * (0.10 * Math.PI / 180);
+    syncAimToServer(true);
+  },
+  onNudgeHold(dir) {
+    nudgeHoldDir = dir;
+  },
+  onToggleFocusZoom() {
+    focusZoomToggled = !focusZoomToggled;
+    ui.setFocusZoomButton(focusZoomToggled);
+  },
+  onNextTarget() {
+    cycleLegalTarget();
+  },
+  onNineBallPushDeclare() {
+    socket.emit('nineball_push_declare', (res) => {
+      if (!res?.ok && res?.error) ui.showToast(res.error);
+    });
+  },
+  onNineBallPushChoice(action) {
+    socket.emit('nineball_push_choice', action, (res) => {
+      if (!res?.ok && res?.error) ui.showToast(res.error);
+    });
+  },
   onChalkToss() {
     const rx = (Math.random() - 0.5) * 1.4;
     const rz = (Math.random() - 0.5) * 0.7;
@@ -184,23 +264,10 @@ const ui = new UIController({
     cycleAimGuide();
   },
   onFeltThemeChange(themeId) {
-    scene3d.setFeltTheme(themeId);
-  },
-  onCycleFeltTheme() {
-    const keys = Object.keys(FELT_THEMES);
-    const next = keys[(keys.indexOf(scene3d.feltTheme) + 1) % keys.length];
-    scene3d.setFeltTheme(next);
-    ui.showToast(`🎨 桌布切換：${FELT_THEMES[next].name}`);
+    applyPrefsPatch({ feltTheme: themeId });
   },
   onCueSkinChange(skinId) {
-    scene3d.setCueSkin(skinId);
-  },
-  onCycleCueSkin() {
-    const keys = Object.keys(CUE_SKINS);
-    const next = keys[(keys.indexOf(scene3d.cueSkinId) + 1) % keys.length];
-    scene3d.setCueSkin(next);
-    socket.emit('update_appearance', { cueSkin: next });
-    ui.showToast(`🥢 球桿切換：${CUE_SKINS[next].name}`);
+    applyPrefsPatch({ cueSkin: skinId });
   },
   onCallPocket(pocketId) {
     socket.emit('call_pocket', pocketId, (res) => {
@@ -213,8 +280,12 @@ const ui = new UIController({
     });
   },
   onRequestReplay() {
+    window.__manualReplay = true;
     socket.emit('request_replay', (res) => {
-      if (!res?.ok && res?.error) ui.showToast(res.error);
+      if (!res?.ok && res?.error) {
+        window.__manualReplay = false;
+        ui.showToast(res.error);
+      }
     });
   },
   onSkipReplay() {
@@ -279,6 +350,43 @@ if (urlRoom) ui.prefillRoomCode(urlRoom);
 
 ui.setCameraButtons(scene3d.cameraMode);
 ui.setMutedButton(false);
+
+function applyAllPrefs(syncAppearance = false) {
+  scene3d.setHighQuality(prefs.highQuality);
+  scene3d.setFeltTheme(prefs.feltTheme);
+  scene3d.setCueSkin(prefs.cueSkin);
+  sound.setSfxVolume((prefs.sfxVolume ?? 90) / 100);
+  sound.setBgmVolume((prefs.bgmVolume ?? 65) / 100);
+  if (prefs.bgmEnabled) {
+    sound.ensureContext();
+    sound.setBGM(true);
+  } else {
+    sound.setBGM(false);
+  }
+  if (roomState) {
+    localAimGuideOverride = prefs.aimGuide;
+    scene3d.setAimGuideMode(prefs.aimGuide);
+    ui.setAimGuideButton(prefs.aimGuide);
+    if (syncAppearance) {
+      socket.emit('update_appearance', {
+        cueSkin: prefs.cueSkin,
+        hatStyle: prefs.hatStyle,
+        colorIndex: prefs.colorIndex
+      });
+    }
+  }
+  ui.syncPrefsUI(prefs);
+}
+
+function applyPrefsPatch(patch) {
+  const appearanceChanged = ('cueSkin' in patch) || ('hatStyle' in patch) || ('colorIndex' in patch);
+  prefs = { ...prefs, ...patch };
+  savePrefs();
+  applyAllPrefs(appearanceChanged);
+}
+
+// 頁面啟動即自動套用玩家上次記憶的畫質、外觀、靈敏度與音效偏好！
+applyAllPrefs(false);
 
 // =========================================================================
 // Socket.IO 事件監聽
@@ -348,12 +456,15 @@ socket.on('room_state', (room) => {
       scene3d.setCueSkin(shooterMember.cueSkin);
     }
 
-    // 播放回合結算音效
+    // 播放回合結算音效與精彩特技徽章
     if (room.match.shotCount !== prevShotCount || room.match.phase !== prevPhase) {
       if (room.match.phase === 'frame_over' && prevPhase !== 'frame_over') {
         sound.playWinFanfare();
       } else if (room.match.lastEventType === 'foul' && prevEventType !== 'foul') {
         sound.playFoulTone();
+      }
+      if (room.match.shotCount !== prevShotCount && room.match.lastShotBadge) {
+        ui.showShotBadge(room.match.lastShotBadge);
       }
     }
 
@@ -434,17 +545,22 @@ socket.on('avatar_sync', (pose) => {
   scene3d.applyRemoteAvatarPose(pose);
 });
 
-socket.on('shot_fired', ({ shooterId, angle, power, elevation = 0 }) => {
+socket.on('shot_fired', ({ shooterId, angle, power, spinY = 0, elevation = 0 }) => {
   if (roomState?.match) {
     roomState.match.phase = 'simulating';
   }
+  focusZoomToggled = false;
+  ui.setFocusZoomButton(false);
   sound.playCueStrike(power);
-  scene3d.triggerCueStrike(angle, power, shooterId, elevation);
+  scene3d.triggerCueStrike(angle, power, shooterId, elevation, spinY);
   ui.renderRoom(roomState, mySocketId, canControlCurrentTurn());
 });
 
 socket.on('shot_replay', (replayData) => {
   if (!replayData) return;
+  const manual = Boolean(window.__manualReplay);
+  window.__manualReplay = false;
+  if (!manual && replayData.highlight && !prefs.autoReplay) return;
   ui.setReplayBanner(true);
   scene3d.startReplay(replayData, () => {
     ui.setReplayBanner(false);
@@ -454,13 +570,17 @@ socket.on('shot_replay', (replayData) => {
 socket.on('physics_frame', ({ balls, audio }) => {
   if (!roomState?.match) return;
   let totalSpeed = 0;
+  let fastestBall = null;
+  let maxBallSpeed = 0;
   const map = new Map(balls.map(b => [b.id, b]));
   for (const b of roomState.match.balls) {
     const next = map.get(b.id);
     if (next) {
       Object.assign(b, next);
       if (!b.pocketed && (b.y || 0) < 0.002) {
-        totalSpeed += Math.hypot(b.vx || 0, b.vz || 0);
+        const spd = Math.hypot(b.vx || 0, b.vz || 0);
+        totalSpeed += spd;
+        if (spd > maxBallSpeed) { maxBallSpeed = spd; fastestBall = b; }
       }
     }
   }
@@ -468,12 +588,30 @@ socket.on('physics_frame', ({ balls, audio }) => {
   scene3d.syncBalls(roomState.match.balls, roomState.match.modeId, false);
 
   if (audio) {
-    if (audio.maxBallHit > 0.04) sound.playBallHit(audio.maxBallHit);
+    if (audio.maxBallHit > 0.04) {
+      sound.playBallHit(audio.maxBallHit);
+      if (audio.maxBallHit > 2.2 && fastestBall) {
+        scene3d.spawnImpactSpark(fastestBall.x, fastestBall.z, audio.maxBallHit);
+      }
+    }
     if (audio.maxRailHit > 0.05) sound.playRailHit(audio.maxRailHit);
     if (audio.pocketed && audio.pocketed.length > 0) {
-      sound.playPocketDrop();
+      const geom = getTableGeometry(roomState.match.modeId);
+      for (const p of audio.pocketed) {
+        const existingInPocket = roomState.match.balls.filter(
+          b => b.pocketed && b.pocketId === p.pocketId && b.id !== p.ballId
+        ).length;
+        sound.playPocketDrop(p.speed ?? 1.4, existingInPocket);
+        const pk = geom.pockets.find(k => k.id === p.pocketId);
+        if (pk) scene3d.spawnPocketGlow(pk.x, pk.z);
+      }
     }
   }
+});
+
+socket.on('avatar_chalk_rub', ({ id }) => {
+  scene3d.triggerAvatarChalkRub(id);
+  sound.playChalkRub();
 });
 
 socket.on('chat_message', (msg) => {
@@ -541,6 +679,50 @@ function pickClosestBall(cue, list) {
   return best;
 }
 
+/**
+ * 按 N 或點「🎯 切球」時，依距離順序平滑循環切換瞄準到下一顆合法目標球（超適合黑八與 15 紅司諾克！）
+ */
+function cycleLegalTarget() {
+  if (!canShootNow() || !roomState?.match) return;
+  const match = roomState.match;
+  const cue = match.balls.find(b => b.id === 0 && !b.pocketed);
+  if (!cue) return;
+  let candidates = [];
+  if (match.modeId === 'nineball') {
+    const low = getLowestNineBall(match.balls);
+    candidates = low ? [low] : [];
+  } else if (match.modeId === 'eightball') {
+    const me = match.players[match.currentTurnIndex];
+    const grp = match.eightBallGroups[me?.id];
+    candidates = match.balls.filter(b => {
+      if (b.id === 0 || b.pocketed) return false;
+      if (match.eightBallOpen) return b.id !== 8;
+      if (grp === 'solids') return b.id >= 1 && b.id <= 7;
+      if (grp === 'stripes') return b.id >= 9 && b.id <= 15;
+      return true;
+    });
+    if (candidates.length === 0) {
+      const eight = match.balls.find(b => b.id === 8 && !b.pocketed);
+      if (eight) candidates = [eight];
+    }
+  } else {
+    const t = match.snookerTarget;
+    candidates = match.balls.filter(b => {
+      if (b.id === 0 || b.pocketed) return false;
+      if (match.snookerFreeBallActive) return true;
+      if (t === 'red') return b.kind === 'red';
+      if (t === 'any_color') return b.kind !== 'red';
+      return b.kind === t;
+    });
+  }
+  if (candidates.length === 0) return;
+  candidates.sort((a, b) => Math.hypot(a.x - cue.x, a.z - cue.z) - Math.hypot(b.x - cue.x, b.z - cue.z));
+  targetCycleIdx = (targetCycleIdx + 1) % candidates.length;
+  const pick = candidates[targetCycleIdx];
+  aim.angle = Math.atan2(pick.z - cue.z, pick.x - cue.x);
+  syncAimToServer(true);
+}
+
 function syncAimToServer(force = false) {
   if (!canShootNow()) return;
   const now = performance.now();
@@ -577,10 +759,13 @@ function cycleAimGuide() {
   const current = localAimGuideOverride || roomState.settings.aimGuide || 'full';
   const next = order[(order.indexOf(current) + 1) % order.length];
   localAimGuideOverride = next;
+  prefs.aimGuide = next;
+  savePrefs();
   scene3d.setAimGuideMode(next);
   ui.setAimGuideButton(next);
+  ui.syncPrefsUI(prefs);
 
-  const labelMap = { full: '完整輔助瞄準線', short: '短輔助瞄準線', off: '已關閉輔助瞄準線' };
+  const labelMap = { full: '完整輔助線', short: '短輔助線', off: '已關閉輔助線' };
   ui.showToast(`🎯 ${labelMap[next]}`);
 }
 
@@ -686,8 +871,9 @@ canvas.addEventListener('pointermove', (e) => {
     scene3d.setWalkPose(myWalkPose);
     syncAvatarToServer(false, false);
   } else if (dragMode === 'aim') {
-    const fine = e.shiftKey ? 0.16 : 1.0;
-    aim.angle += dx * 0.0046 * fine;
+    // 三段精密滑鼠微調（結合玩家設定之滑鼠靈敏度與 Shift 狙擊倍率！）
+    const fine = e.altKey ? 0.04 : (e.shiftKey ? (prefs.shiftFactor || 0.12) : 1.0);
+    aim.angle += dx * 0.0044 * (prefs.mouseSens || 1.0) * fine;
     if (scene3d.cameraMode === 'fp') {
       scene3d.fpElevation = Math.max(0.16, Math.min(0.85, scene3d.fpElevation + dy * 0.0018));
     }
@@ -750,9 +936,14 @@ window.addEventListener('keydown', (e) => {
     const order = ['fp', 'walk', 'orbit', 'top'];
     const next = order[(order.indexOf(preferredCameraMode) + 1) % order.length];
     setActiveCameraMode(next);
-  } else if (e.code === 'KeyB' && canControlCurrentTurn() && roomState?.match?.ballInHand) {
+  } else if (e.code === 'KeyB' && canControlCurrentTurn() && (roomState?.match?.ballInHand || roomState?.roomType === 'solo')) {
     const nextPlacing = roomState.match.phase !== 'placing';
     socket.emit('set_placing_mode', nextPlacing);
+  } else if (e.code === 'KeyN' && canShootNow()) {
+    cycleLegalTarget();
+  } else if (e.code === 'KeyX' && roomState?.status === 'playing') {
+    sound.ensureContext();
+    socket.emit('chalk_rub');
   } else if (e.code === 'KeyF' && roomState?.status === 'playing') {
     // 一鍵快捷嘲諷（按 F 直接對著對手做出帥氣／欠揍的 3D 紳士嘲諷動作！）
     socket.emit('avatar_taunt', { tauntId: lastSelectedTaunt });
@@ -899,33 +1090,47 @@ function animate(now) {
     }
     wasWalkingLastFrame = isMoving;
   } else if (canShootNow()) {
-    // 鍵盤左右微調瞄準
-    const fine = keysDown.has('ShiftLeft') || keysDown.has('ShiftRight') ? 0.16 : 1.0;
+    // 鍵盤三段超精密左右微調（套用玩家設定之鍵盤靈敏度與 Shift 狙擊倍率！）＋ 右側 ◀▶ 長按平滑微調！
+    const isAlt = keysDown.has('AltLeft') || keysDown.has('AltRight');
+    const isShift = keysDown.has('ShiftLeft') || keysDown.has('ShiftRight');
+    const fine = isAlt ? 0.04 : (isShift ? (prefs.shiftFactor || 0.12) : 1.0);
+    const keySpd = 0.90 * (prefs.keySens || 1.0);
     let moved = false;
     if (keysDown.has('KeyA') || keysDown.has('ArrowLeft')) {
-      aim.angle -= 0.95 * fine * dt;
+      aim.angle -= keySpd * fine * dt;
       moved = true;
     }
     if (keysDown.has('KeyD') || keysDown.has('ArrowRight')) {
-      aim.angle += 0.95 * fine * dt;
+      aim.angle += keySpd * fine * dt;
       moved = true;
     }
-    // Q 抬高球桿仰角（跳球／大弧線扎桿）、Z 放低仰角
+    if (nudgeHoldDir !== 0) {
+      aim.angle += nudgeHoldDir * 0.075 * dt;
+      moved = true;
+    }
+    // Q 抬高球桿仰角（跳球／大弧線扎桿）、Z 放低仰角（搭配 Shift 可 1° 細調）
+    const elevRate = isShift ? 0.16 : 0.65;
     if (keysDown.has('KeyQ')) {
-      aim.elevation = Math.min(1, aim.elevation + 0.65 * dt);
+      aim.elevation = Math.min(1, aim.elevation + elevRate * dt);
       ui.setElevationUI(aim.elevation);
       moved = true;
     }
     if (keysDown.has('KeyZ')) {
-      aim.elevation = Math.max(0, aim.elevation - 0.65 * dt);
+      aim.elevation = Math.max(0, aim.elevation - elevRate * dt);
       ui.setElevationUI(aim.elevation);
       moved = true;
     }
     if (moved) syncAimToServer();
 
-    // 空白鍵蓄力條往復平順推進
+    // 瞄準光學放大鏡（按住 Ctrl 或點擊放大鈕，純 FOV 平滑縮放，絕不運鏡！）
+    const ctrlZoom = keysDown.has('ControlLeft') || keysDown.has('ControlRight');
+    scene3d.setFocusZoom(ctrlZoom || focusZoomToggled);
+
+    // 空白鍵精密控力蓄力條（套用玩家設定之蓄力速度；Shift+Space 超慢速精準鎖定百分比！）
     if (spaceCharging) {
-      aim.power += spaceChargeDir * 0.85 * dt;
+      const baseCharge = isShift ? 0.22 : (aim.power < 0.35 ? 0.42 : 0.88);
+      const chargeSpeed = baseCharge * (prefs.chargeSpeed || 1.0);
+      aim.power += spaceChargeDir * chargeSpeed * dt;
       if (aim.power >= 1) {
         aim.power = 1;
         spaceChargeDir = -1;
@@ -936,6 +1141,8 @@ function animate(now) {
       ui.setPowerUI(aim.power);
       syncAimToServer();
     }
+  } else {
+    scene3d.setFocusZoom(false);
   }
 
   // 在首頁或大廳背景時讓鏡頭緩慢優雅環繞球桌

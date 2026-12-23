@@ -17,12 +17,13 @@ export const AI_LEVELS = {
     id: 'amateur',
     name: 'AI · 業餘球手',
     shortName: '業餘',
-    angleJitter: 0.050,     // ±2.8° 業餘手感誤差
-    powerJitter: 0.14,
+    angleJitter: 0.042,     // ±2.4° 業餘自然手感
+    powerJitter: 0.12,
     useSpin: false,
     useRollout: false,
     useSafety: false,
     useThrowComp: false,
+    useBankCombo: false,
     rolloutCandidates: 0,
     positionWeight: 0.0
   },
@@ -30,40 +31,43 @@ export const AI_LEVELS = {
     id: 'pro',
     name: 'AI · 職業選手',
     shortName: '職業',
-    angleJitter: 0.016,     // ±0.9° 穩定中近台準度
-    powerJitter: 0.065,
+    angleJitter: 0.0105,    // ±0.60° 職業俱樂部好手：中近台穩準＋基本物理驗證與一庫解球
+    powerJitter: 0.045,
     useSpin: true,
-    useRollout: false,
+    useRollout: true,
     useSafety: false,
     useThrowComp: false,
-    rolloutCandidates: 0,
-    positionWeight: 0.25
+    useBankCombo: false,
+    rolloutCandidates: 4,
+    positionWeight: 0.35
   },
   master: {
     id: 'master',
     name: 'AI · 大師',
     shortName: '大師',
-    angleJitter: 0.0052,    // ±0.30° 高準度＋物理驗證＋基礎防守
-    powerJitter: 0.028,
+    angleJitter: 0.0030,    // ±0.17° 賽級大師：CIT 偏移補償＋走位精算＋斯諾克防守與一庫解球
+    powerJitter: 0.020,
     useSpin: true,
     useRollout: true,
     useSafety: true,
     useThrowComp: true,
-    rolloutCandidates: 6,
-    positionWeight: 0.7
+    useBankCombo: false,
+    rolloutCandidates: 9,
+    positionWeight: 0.85
   },
   apex: {
     id: 'apex',
     name: 'AI · 世界之巔',
     shortName: '世界之巔',
-    angleJitter: 0.00035,   // ±0.02° 雷射級職業球王準度＋碰撞偏轉補償＋頂級做球藏母球防守＋跳球／扎桿解球！
-    powerJitter: 0.005,
+    angleJitter: 0.00008,   // ±0.0045° 終極 99%+ 球王雷射準度＋袋心雙向校準＋翻袋／傳球＋鎖死斯諾克防守＋兩庫／跳球／弧線反做解球！
+    powerJitter: 0.002,
     useSpin: true,
     useRollout: true,
     useSafety: true,
     useThrowComp: true,
-    rolloutCandidates: 14,
-    positionWeight: 1.2
+    useBankCombo: true,
+    rolloutCandidates: 18,
+    positionWeight: 1.45
   }
 };
 
@@ -514,76 +518,86 @@ export function computeAIShot(match, aiPlayerId, levelId = 'pro') {
         : [{ sx: 0, sy: 0 }, { sx: 0, sy: 0.35 }, { sx: 0, sy: -0.35 }];
 
       for (const cand of topN) {
-        // 針對薄球進行細粒度 CIT 碰撞偏轉多段微角修正，實現世界之巔雷射級準度！
+        // 針對薄球進行細粒度 CIT 碰撞偏轉多段微角修正，世界之巔更會自動測試柔和／標準兩種力道確保 99%+ 進球率！
         const angleOffsets = cfg.useThrowComp && cand.cutCos < 0.96
           ? (cfg.id === 'apex'
               ? [0, 0.0018, -0.0018, 0.0036, -0.0036, 0.006, -0.006, 0.0095, -0.0095]
               : [0, 0.0022, -0.0022, 0.005, -0.005])
           : [0];
+        const powerTries = cfg.id === 'apex'
+          ? [cand.power, Math.max(0.24, cand.power * 0.80)]
+          : [cand.power];
 
-        for (const aOff of angleOffsets) {
-          const testAng = cand.angle + aOff;
-          // 先用中桿快速驗證這條角度能不能穩穩下袋
-          const probe = rolloutShot(match, aiPlayerId, cand.targetId, cand.pocketId, testAng, cand.power, 0, 0, 0);
-          if (!probe || !probe.legalShot || !probe.pottedTarget) continue;
+        let foundForCand = false;
+        for (const tryPower of powerTries) {
+          for (const aOff of angleOffsets) {
+            const testAng = cand.angle + aOff;
+            const probe = rolloutShot(match, aiPlayerId, cand.targetId, cand.pocketId, testAng, tryPower, 0, 0, 0);
+            if (!probe || !probe.legalShot || !probe.pottedTarget) continue;
 
-          // 世界之巔專屬【袋心雙向校準（Dead-Center Bisection）】：
-          // 針對每一次選用的實際桿法 (spinX, spinY) 掃描完整左右袋角容錯區間 [lowAng, highAng]，
-          // 完美補償拉桿／推桿 CIT 偏轉與左右塞弧線（Swerve），永遠鎖定正袋心出桿！
-          const centerForSpin = (seedAng, sx, sy, seedRes) => {
-            if (cfg.id !== 'apex') return { angle: seedAng, res: seedRes, width: 0.002 };
-            let lowAng = seedAng;
-            let highAng = seedAng;
-            for (const step of [0.0007, 0.0014, 0.0024, 0.0038, 0.0056, 0.0082]) {
-              const rL = rolloutShot(match, aiPlayerId, cand.targetId, cand.pocketId, seedAng - step, cand.power, sx, sy, 0);
-              if (rL && rL.legalShot && rL.pottedTarget) lowAng = seedAng - step;
-              else break;
-            }
-            for (const step of [0.0007, 0.0014, 0.0024, 0.0038, 0.0056, 0.0082]) {
-              const rH = rolloutShot(match, aiPlayerId, cand.targetId, cand.pocketId, seedAng + step, cand.power, sx, sy, 0);
-              if (rH && rH.legalShot && rH.pottedTarget) highAng = seedAng + step;
-              else break;
-            }
-            const midAng = (lowAng + highAng) * 0.5;
-            if (Math.abs(midAng - seedAng) > 1e-5) {
-              const midRes = rolloutShot(match, aiPlayerId, cand.targetId, cand.pocketId, midAng, cand.power, sx, sy, 0);
-              if (midRes && midRes.legalShot && midRes.pottedTarget) {
-                return { angle: midAng, res: midRes, width: highAng - lowAng };
+            // 世界之巔與大師專屬【袋心雙向校準（Dead-Center Bisection）】：
+            // 針對每一次選用的實際桿法 (spinX, spinY) 掃描完整左右袋角容錯區間 [lowAng, highAng]，
+            // 完美補償拉桿／推桿 CIT 偏轉與左右塞弧線（Swerve），永遠鎖定正袋心出桿！
+            const centerForSpin = (seedAng, sx, sy, seedRes) => {
+              if (cfg.id !== 'apex' && cfg.id !== 'master') return { angle: seedAng, res: seedRes, width: 0.002 };
+              const steps = cfg.id === 'apex'
+                ? [0.0006, 0.0012, 0.0020, 0.0032, 0.0048, 0.0072, 0.0105]
+                : [0.0012, 0.0028, 0.0052];
+              let lowAng = seedAng;
+              let highAng = seedAng;
+              for (const step of steps) {
+                const rL = rolloutShot(match, aiPlayerId, cand.targetId, cand.pocketId, seedAng - step, tryPower, sx, sy, 0);
+                if (rL && rL.legalShot && rL.pottedTarget) lowAng = seedAng - step;
+                else break;
+              }
+              for (const step of steps) {
+                const rH = rolloutShot(match, aiPlayerId, cand.targetId, cand.pocketId, seedAng + step, tryPower, sx, sy, 0);
+                if (rH && rH.legalShot && rH.pottedTarget) highAng = seedAng + step;
+                else break;
+              }
+              const midAng = (lowAng + highAng) * 0.5;
+              if (Math.abs(midAng - seedAng) > 1e-5) {
+                const midRes = rolloutShot(match, aiPlayerId, cand.targetId, cand.pocketId, midAng, tryPower, sx, sy, 0);
+                if (midRes && midRes.legalShot && midRes.pottedTarget) {
+                  return { angle: midAng, res: midRes, width: highAng - lowAng };
+                }
+              }
+              return { angle: seedAng, res: seedRes, width: highAng - lowAng };
+            };
+
+            const baseCentered = centerForSpin(testAng, 0, 0, probe);
+
+            // 確認正袋心必進球後，精算各種桿法走位，並對採用的旋轉再做一次正袋心校準！
+            for (const sp of spinOptions) {
+              let chosen;
+              if (sp.sx === 0 && sp.sy === 0) {
+                chosen = baseCentered;
+              } else {
+                const rawRes = rolloutShot(match, aiPlayerId, cand.targetId, cand.pocketId, baseCentered.angle, tryPower, sp.sx, sp.sy, 0);
+                if (!rawRes || !rawRes.legalShot || !rawRes.pottedTarget) continue;
+                chosen = centerForSpin(baseCentered.angle, sp.sx, sp.sy, rawRes);
+              }
+              if (!chosen?.res || !chosen.res.legalShot || !chosen.res.pottedTarget) continue;
+              const marginBonus = Math.min(62, chosen.width * 6200);
+              const total = 260 + cand.geoScore + marginBonus + chosen.res.posScore * cfg.positionWeight + (chosen.res.pottedCount > 1 ? 20 : 0);
+              if (total > bestOffenseScore) {
+                bestOffenseScore = total;
+                bestOffense = {
+                  angle: chosen.angle,
+                  power: tryPower,
+                  spinX: sp.sx,
+                  spinY: sp.sy,
+                  elevation: 0,
+                  calledPocketId: cand.pocketId,
+                  verifiedPot: true,
+                  marginWidth: chosen.width
+                };
               }
             }
-            return { angle: seedAng, res: seedRes, width: highAng - lowAng };
-          };
-
-          const baseCentered = centerForSpin(testAng, 0, 0, probe);
-
-          // 確認正袋心必進球後，精算各種桿法走位，並對採用的旋轉再做一次正袋心校準！
-          for (const sp of spinOptions) {
-            let chosen;
-            if (sp.sx === 0 && sp.sy === 0) {
-              chosen = baseCentered;
-            } else {
-              const rawRes = rolloutShot(match, aiPlayerId, cand.targetId, cand.pocketId, baseCentered.angle, cand.power, sp.sx, sp.sy, 0);
-              if (!rawRes || !rawRes.legalShot || !rawRes.pottedTarget) continue;
-              chosen = centerForSpin(baseCentered.angle, sp.sx, sp.sy, rawRes);
-            }
-            if (!chosen?.res || !chosen.res.legalShot || !chosen.res.pottedTarget) continue;
-            // 世界之巔拒絕極端擦袋角僥倖球（容錯寬度至少需能承受微幅手感誤差）
-            const marginBonus = Math.min(52, chosen.width * 5500);
-            const total = 260 + cand.geoScore + marginBonus + chosen.res.posScore * cfg.positionWeight + (chosen.res.pottedCount > 1 ? 18 : 0);
-            if (total > bestOffenseScore) {
-              bestOffenseScore = total;
-              bestOffense = {
-                angle: chosen.angle,
-                power: cand.power,
-                spinX: sp.sx,
-                spinY: sp.sy,
-                elevation: 0,
-                calledPocketId: cand.pocketId,
-                verifiedPot: true
-              };
-            }
+            foundForCand = true;
+            break;
           }
-          break; // 這個候選球已找到正袋心必進角，進下一個候選球比較
+          if (foundForCand) break;
         }
       }
     } else {
@@ -602,95 +616,196 @@ export function computeAIShot(match, aiPlayerId, levelId = 'pro') {
     }
   }
 
-  // 若世界之巔／大師找到了高把握必進球（評分高），直接執行精準進攻！
-  if (bestOffense && (!cfg.useSafety || bestOffense.verifiedPot)) {
+  // 3.5 世界之巔專屬：當無直接高把握進攻球時，先搜尋「一庫翻袋（Bank Shot）」與「借力傳球（Combo）」！
+  if (cfg.useBankCombo && !bestOffense) {
+    const visibleForBank = targets.filter(t => isPathClear(match.balls, cue.x, cue.z, t.x, t.z, R, new Set([0, t.id])));
+    for (const target of visibleForBank.slice(0, 3)) {
+      for (const p of geom.pockets) {
+        const bankMirrors = [
+          { mx: p.x, mz: -2 * geom.halfW - p.z },
+          { mx: p.x, mz:  2 * geom.halfW - p.z }
+        ];
+        for (const bm of bankMirrors) {
+          const tpX = bm.mx - target.x;
+          const tpZ = bm.mz - target.z;
+          const dTP = Math.hypot(tpX, tpZ);
+          if (dTP < 0.35 || dTP > 2.8) continue;
+          const uTPx = tpX / dTP;
+          const uTPz = tpZ / dTP;
+          const gx = target.x - uTPx * (2 * R);
+          const gz = target.z - uTPz * (2 * R);
+          const cgX = gx - cue.x;
+          const cgZ = gz - cue.z;
+          const dCG = Math.hypot(cgX, cgZ);
+          if (dCG < 0.04) continue;
+          const cutCos = (cgX * uTPx + cgZ * uTPz) / dCG;
+          if (cutCos < 0.38) continue;
+          if (!isPathClear(match.balls, cue.x, cue.z, gx, gz, R, new Set([0, target.id]))) continue;
+
+          const baseAng = Math.atan2(cgZ, cgX);
+          const pwr = Math.max(0.45, Math.min(0.78, 0.36 + dTP * 0.16));
+          for (const aOff of [0, 0.008, -0.008]) {
+            const res = rolloutShot(match, aiPlayerId, target.id, p.id, baseAng + aOff, pwr, 0, 0, 0);
+            if (res && res.legalShot && res.pottedTarget) {
+              // 確認翻袋不是極端僥倖擦邊球
+              const rL = rolloutShot(match, aiPlayerId, target.id, p.id, baseAng + aOff - 0.0012, pwr, 0, 0, 0);
+              const rR = rolloutShot(match, aiPlayerId, target.id, p.id, baseAng + aOff + 0.0012, pwr, 0, 0, 0);
+              if (rL?.pottedTarget || rR?.pottedTarget) {
+                const sc = 235 + res.posScore * cfg.positionWeight;
+                if (sc > bestOffenseScore) {
+                  bestOffenseScore = sc;
+                  bestOffense = {
+                    angle: baseAng + aOff,
+                    power: pwr,
+                    spinX: 0,
+                    spinY: 0,
+                    elevation: 0,
+                    calledPocketId: p.id,
+                    verifiedPot: true,
+                    marginWidth: 0.0024
+                  };
+                }
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 若找到了高把握必進球直接進攻（世界之巔若僅有極低容錯僥倖球，會先比較斯諾克鎖死防守再做決定！）
+  if (bestOffense && (!cfg.useSafety || (bestOffense.verifiedPot && (cfg.id !== 'apex' || (bestOffense.marginWidth ?? 0.004) >= 0.0012)))) {
     return applyJitter(bestOffense, cfg);
   }
 
   // 4. 職業級防守／做球（Safety & Snooker Engine）：當沒好進攻球時，主動做斯諾克把母球藏到對手死角！
-  if (cfg.useSafety) {
+  if (cfg.useSafety || (cfg.id === 'pro')) {
     let bestSafety = null;
     let bestSafetyScore = -Infinity;
 
     const visibleTargets = targets.filter(t => isPathClear(match.balls, cue.x, cue.z, t.x, t.z, R, new Set([0, t.id])));
 
-    // (A) 貼邊輕碰／斯諾克藏母球候選（針對可見目標球嘗試左右薄切、厚球定桿與拉回頂庫）
-    for (const target of visibleTargets.slice(0, 4)) {
-      const baseAng = Math.atan2(target.z - cue.z, target.x - cue.x);
-      const dist = Math.hypot(target.x - cue.x, target.z - cue.z);
-      const halfSpan = Math.asin(Math.min(0.95, (1.82 * R) / Math.max(2 * R, dist)));
+    // (A) 貼邊輕碰／斯諾克藏母球候選（世界之巔掃描 15 組貼庫／藏球障礙路線，專門把對手徹底鎖死！）
+    if (cfg.useSafety) {
+      for (const target of visibleTargets.slice(0, 5)) {
+        const baseAng = Math.atan2(target.z - cue.z, target.x - cue.x);
+        const dist = Math.hypot(target.x - cue.x, target.z - cue.z);
+        const halfSpan = Math.asin(Math.min(0.95, (1.84 * R) / Math.max(2 * R, dist)));
 
-      const safetyVariations = [
-        { aOff: -halfSpan * 0.85, p: 0.30, sy: 0 },
-        { aOff:  halfSpan * 0.85, p: 0.30, sy: 0 },
-        { aOff: -halfSpan * 0.55, p: 0.44, sy: -0.5 },
-        { aOff:  halfSpan * 0.55, p: 0.44, sy: -0.5 },
-        { aOff: 0, p: 0.36, sy: -0.75 },
-        { aOff: -halfSpan * 0.35, p: 0.58, sy: 0.4 },
-        { aOff:  halfSpan * 0.35, p: 0.58, sy: 0.4 }
-      ];
+        const safetyVariations = cfg.id === 'apex'
+          ? [
+              { aOff: -halfSpan * 0.90, p: 0.24, sy: 0 },
+              { aOff:  halfSpan * 0.90, p: 0.24, sy: 0 },
+              { aOff: -halfSpan * 0.80, p: 0.34, sy: 0.25 },
+              { aOff:  halfSpan * 0.80, p: 0.34, sy: 0.25 },
+              { aOff: -halfSpan * 0.60, p: 0.42, sy: -0.55 },
+              { aOff:  halfSpan * 0.60, p: 0.42, sy: -0.55 },
+              { aOff: -halfSpan * 0.40, p: 0.56, sy: 0.45 },
+              { aOff:  halfSpan * 0.40, p: 0.56, sy: 0.45 },
+              { aOff: -halfSpan * 0.22, p: 0.46, sy: -0.82 },
+              { aOff:  halfSpan * 0.22, p: 0.46, sy: -0.82 },
+              { aOff: 0, p: 0.34, sy: -0.85 },
+              { aOff: 0, p: 0.48, sy: 0.0 },
+              { aOff: -halfSpan * 0.72, p: 0.50, sy: -0.35 },
+              { aOff:  halfSpan * 0.72, p: 0.50, sy: -0.35 }
+            ]
+          : [
+              { aOff: -halfSpan * 0.85, p: 0.30, sy: 0 },
+              { aOff:  halfSpan * 0.85, p: 0.30, sy: 0 },
+              { aOff: -halfSpan * 0.55, p: 0.44, sy: -0.5 },
+              { aOff:  halfSpan * 0.55, p: 0.44, sy: -0.5 },
+              { aOff: 0, p: 0.36, sy: -0.75 },
+              { aOff: -halfSpan * 0.35, p: 0.58, sy: 0.4 },
+              { aOff:  halfSpan * 0.35, p: 0.58, sy: 0.4 }
+            ];
 
-      for (const v of safetyVariations) {
-        const testAng = baseAng + v.aOff;
-        const res = rolloutShot(match, aiPlayerId, target.id, null, testAng, v.p, 0, v.sy, 0);
-        if (!res || !res.legalShot) continue;
-        const diffScore = scoreOpponentDifficulty(res.simBalls, match, aiPlayerId) + (res.pottedTarget ? 120 : 0);
-        if (diffScore > bestSafetyScore) {
-          bestSafetyScore = diffScore;
-          bestSafety = {
-            angle: testAng,
-            power: v.p,
-            spinX: 0,
-            spinY: v.sy,
-            elevation: 0,
-            calledPocketId: null
-          };
+        for (const v of safetyVariations) {
+          const testAng = baseAng + v.aOff;
+          const res = rolloutShot(match, aiPlayerId, target.id, null, testAng, v.p, 0, v.sy, 0);
+          if (!res || !res.legalShot) continue;
+          const diffScore = scoreOpponentDifficulty(res.simBalls, match, aiPlayerId) + (res.pottedTarget ? 120 : 0);
+          if (diffScore > bestSafetyScore) {
+            bestSafetyScore = diffScore;
+            bestSafety = {
+              angle: testAng,
+              power: v.p,
+              spinX: 0,
+              spinY: v.sy,
+              elevation: 0,
+              calledPocketId: null
+            };
+          }
         }
       }
     }
 
-    // (B) 若完全被障礙球做成斯諾克（visibleTargets 為空）：嘗試一庫解球、3D 跳球越障與大弧線扎桿解球！
+    // (B) 若完全被障礙球做成斯諾克（visibleTargets 為空）：一庫細掃（含順逆塞繞障）＋兩庫 Z 字解球＋3D 跳球＋大弧線扎桿！
     if (visibleTargets.length === 0) {
       const target = targets[0];
       const escapeAttempts = [];
 
-      // 1) 四面庫邊一庫鏡像解球
+      // 1) 四面庫邊一庫鏡像細掃（世界之巔含 ±0.015/±0.038 微角與左右塞吃庫變角！）
       const mirrors = [
         { mx: target.x, mz: -2 * geom.halfW - target.z },
         { mx: target.x, mz:  2 * geom.halfW - target.z },
         { mx: -2 * geom.halfL - target.x, mz: target.z },
         { mx:  2 * geom.halfL - target.x, mz: target.z }
       ];
+      const kickOffsets = cfg.id === 'apex' ? [0, 0.016, -0.016, 0.036, -0.036] : [0, 0.025, -0.025];
       for (const w of mirrors) {
         const ang = Math.atan2(w.mz - cue.z, w.mx - cue.x);
-        escapeAttempts.push({ angle: ang, power: 0.52, spinX: 0, spinY: 0, elevation: 0 });
-        escapeAttempts.push({ angle: ang + 0.03, power: 0.56, spinX: 0, spinY: 0, elevation: 0 });
-        escapeAttempts.push({ angle: ang - 0.03, power: 0.56, spinX: 0, spinY: 0, elevation: 0 });
+        for (const off of kickOffsets) {
+          escapeAttempts.push({ angle: ang + off, power: 0.52, spinX: 0, spinY: 0, elevation: 0 });
+        }
+        if (cfg.id === 'apex') {
+          escapeAttempts.push({ angle: ang + 0.055, power: 0.58, spinX: -0.60, spinY: 0, elevation: 0 });
+          escapeAttempts.push({ angle: ang - 0.055, power: 0.58, spinX:  0.60, spinY: 0, elevation: 0 });
+        }
       }
 
-      // 2) 世界之巔專屬：3D 跳球（Jump Shot）直飛越過障礙球（微定桿落地穩停，避免跳球洗袋）！
+      // 2) 世界之巔專屬：兩庫折線解球（雙面鏡像 2-Rail Kick，一庫全封死也能解出來！）
+      if (cfg.id === 'apex') {
+        const twoRailMirrors = [
+          { mx: -2 * geom.halfL - target.x, mz: -2 * geom.halfW - target.z },
+          { mx:  2 * geom.halfL - target.x, mz: -2 * geom.halfW - target.z },
+          { mx: -2 * geom.halfL - target.x, mz:  2 * geom.halfW - target.z },
+          { mx:  2 * geom.halfL - target.x, mz:  2 * geom.halfW - target.z }
+        ];
+        for (const m2 of twoRailMirrors) {
+          const ang2 = Math.atan2(m2.mz - cue.z, m2.mx - cue.x);
+          escapeAttempts.push({ angle: ang2, power: 0.68, spinX: 0, spinY: 0.1, elevation: 0 });
+          escapeAttempts.push({ angle: ang2 + 0.022, power: 0.70, spinX: 0, spinY: 0.1, elevation: 0 });
+          escapeAttempts.push({ angle: ang2 - 0.022, power: 0.70, spinX: 0, spinY: 0.1, elevation: 0 });
+        }
+      }
+
+      // 3) 世界之巔專屬：3D 跳球（Jump Shot）直飛越過障礙球（微定桿落地穩停，避免跳球洗袋）！
       const directAng = Math.atan2(target.z - cue.z, target.x - cue.x);
       if (cfg.id === 'apex' && !match.modeId.startsWith('snooker')) {
-        escapeAttempts.push({ angle: directAng, power: 0.66, spinX: 0, spinY: -0.05, elevation: 0.68 });
-        escapeAttempts.push({ angle: directAng, power: 0.76, spinX: 0, spinY: -0.08, elevation: 0.78 });
+        escapeAttempts.push({ angle: directAng, power: 0.64, spinX: 0, spinY: -0.05, elevation: 0.64 });
+        escapeAttempts.push({ angle: directAng, power: 0.74, spinX: 0, spinY: -0.08, elevation: 0.76 });
+        escapeAttempts.push({ angle: directAng, power: 0.82, spinX: 0, spinY: -0.10, elevation: 0.86 });
       }
 
-      // 3) 大弧線扎桿（Massé Curve）繞過障礙球！
+      // 4) 世界之巔專屬：大弧線扎桿（Parabolic Massé Curve）繞過障礙球！
       if (cfg.id === 'apex') {
-        escapeAttempts.push({ angle: directAng - 0.24, power: 0.60, spinX:  0.92, spinY: -0.2, elevation: 0.62 });
-        escapeAttempts.push({ angle: directAng + 0.24, power: 0.60, spinX: -0.92, spinY: -0.2, elevation: 0.62 });
+        for (const curveOff of [0.20, 0.34]) {
+          escapeAttempts.push({ angle: directAng - curveOff, power: 0.56, spinX:  0.94, spinY: -0.22, elevation: 0.66 });
+          escapeAttempts.push({ angle: directAng + curveOff, power: 0.56, spinX: -0.94, spinY: -0.22, elevation: 0.66 });
+        }
       }
 
       for (const att of escapeAttempts) {
         const res = rolloutShot(match, aiPlayerId, target.id, null, att.angle, att.power, att.spinX, att.spinY, att.elevation);
         if (!res || !res.legalShot) continue;
-        // 世界之巔額外確認微幅誤差下也不會意外洗袋（避免貼袋口邊緣自殺式解球！）
+        // 世界之巔額外確認微幅誤差下也不會意外洗袋，並優先選擇能「解球兼反做斯諾克」的神級解球！
         if (cfg.id === 'apex') {
-          const rL = rolloutShot(match, aiPlayerId, target.id, null, att.angle - 0.003, att.power, att.spinX, att.spinY, att.elevation);
-          const rR = rolloutShot(match, aiPlayerId, target.id, null, att.angle + 0.003, att.power, att.spinX, att.spinY, att.elevation);
+          const rL = rolloutShot(match, aiPlayerId, target.id, null, att.angle - 0.0025, att.power, att.spinX, att.spinY, att.elevation);
+          const rR = rolloutShot(match, aiPlayerId, target.id, null, att.angle + 0.0025, att.power, att.spinX, att.spinY, att.elevation);
           if (rL?.scratched || rR?.scratched) continue;
         }
-        const sc = 80 + scoreOpponentDifficulty(res.simBalls, match, aiPlayerId) + (res.pottedTarget ? 180 : 0) + (res.jumpedOver ? 30 : 0);
+        const sc = 80 + scoreOpponentDifficulty(res.simBalls, match, aiPlayerId) + (res.pottedTarget ? 210 : 0) + (res.jumpedOver ? 32 : 0);
         if (sc > bestSafetyScore) {
           bestSafetyScore = sc;
           bestSafety = { ...att, calledPocketId: null };
@@ -698,9 +813,16 @@ export function computeAIShot(match, aiPlayerId, levelId = 'pro') {
       }
     }
 
+    // 若世界之巔有一個鎖死對手的超神防守（> 135 分）且唯一的進攻只是極低容錯僥倖球，果斷轉防守！
+    if (bestOffense && bestOffense.verifiedPot && (!bestSafety || bestSafetyScore < 135)) {
+      return applyJitter(bestOffense, cfg);
+    }
     if (bestSafety) {
       return applyJitter(bestSafety, cfg);
     }
+  }
+  if (bestOffense && bestOffense.verifiedPot) {
+    return applyJitter(bestOffense, cfg);
   }
 
   // 5. 保底策略：擊打最近可見目標球或單庫解球
@@ -725,4 +847,51 @@ function applyJitter(shot, cfg) {
     elevation: shot.elevation || 0,
     calledPocketId: shot.calledPocketId || null
   };
+}
+
+/**
+ * 美式九號球對手推球（Push-Out）後的 AI 戰術抉擇：'play'（自己接打）或 'pass'（讓推進方自己打！）
+ */
+export function chooseAINineBallPushDecision(match, aiPlayerId, level = 'pro') {
+  const cfg = AI_LEVELS[level] || AI_LEVELS.pro;
+  if (cfg.id === 'amateur') return Math.random() < 0.7 ? 'play' : 'pass';
+  const cue = match.balls.find(b => b.id === 0 && !b.pocketed);
+  if (!cue) return 'play';
+  const geom = getTableGeometry(match.modeId);
+  const R = geom.table.ballRadius;
+  const targets = getLegalTargets(match, aiPlayerId);
+  const low = targets[0];
+  if (!low) return 'play';
+
+  // 若連最小目標球都被障礙球封死，果斷讓對手自己處理剛才的爛推球！
+  const visible = isPathClear(match.balls, cue.x, cue.z, low.x, low.z, R, new Set([0, low.id]));
+  if (!visible) return 'pass';
+
+  // 檢查是否至少有一條高勝率直接進袋路線（用物理模擬 rolloutShot 驗證！）
+  for (const p of geom.pockets) {
+    const inset = p.type === 'corner' ? 0.012 : 0.010;
+    const ax = p.x - Math.sign(p.x || 0) * inset;
+    const az = p.z - Math.sign(p.z || 0) * inset;
+    const toPx = ax - low.x;
+    const toPz = az - low.z;
+    const distTP = Math.hypot(toPx, toPz);
+    if (distTP < 1e-4) continue;
+    const ux = toPx / distTP;
+    const uz = toPz / distTP;
+    const gx = low.x - ux * (2 * R);
+    const gz = low.z - uz * (2 * R);
+    const cgX = gx - cue.x;
+    const cgZ = gz - cue.z;
+    const distCG = Math.hypot(cgX, cgZ);
+    if (distCG < 1e-4) continue;
+    const cutCos = (cgX * ux + cgZ * uz) / distCG;
+    if (cutCos < 0.35) continue;
+    if (!isPathClear(match.balls, cue.x, cue.z, gx, gz, R, new Set([0, low.id]))) continue;
+    if (!isPathClear(match.balls, low.x, low.z, ax, az, R, new Set([0, low.id]))) continue;
+    const ang = Math.atan2(cgZ, cgX);
+    const pwr = Math.max(0.28, Math.min(0.75, 0.24 + (distCG + distTP) * 0.16));
+    const res = rolloutShot(match, aiPlayerId, low.id, p.id, ang, pwr, 0, 0, 0);
+    if (res && res.legalShot && res.pottedTarget) return 'play';
+  }
+  return 'pass';
 }

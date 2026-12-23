@@ -22,12 +22,14 @@ import {
   capturePreShotSnapshot,
   resolveShot,
   getTargetHint,
+  getSnookerTelemetry,
   isPlayerOnEightBall
 } from '../shared/rules.js';
 import {
   AI_LEVELS,
   chooseAICuePlacement,
   chooseAISnookerFoulDecision,
+  chooseAINineBallPushDecision,
   computeAIShot
 } from './aiEngine.js';
 
@@ -419,14 +421,20 @@ export class RoomManager {
   }
 
   /**
-   * 切換進入／離開擺放母球模式（自由球或開球階段）
+   * 切換進入／離開擺放母球模式（自由球、開球階段，或單人練習隨時自由練球擺位！）
    */
   setPlacingMode(socket, enabled) {
     const room = this.getRoomBySocket(socket);
     if (!room || !room.match) return { ok: false };
     if (!this.canControlCurrentTurn(room, socket.id)) return { ok: false, error: '還沒輪到你' };
-    if (!room.match.ballInHand) return { ok: false, error: '目前不是自由球階段' };
     if (room.match.phase === 'simulating' || room.match.phase === 'frame_over') return { ok: false };
+
+    // 單人練習模式：隨時可按 B 自由擺放母球練習切球／低桿／跳球／翻袋！
+    if (room.roomType === 'solo' && enabled && !room.match.ballInHand) {
+      room.match.ballInHand = true;
+      room.match.placementRestriction = 'anywhere';
+    }
+    if (!room.match.ballInHand) return { ok: false, error: '目前不是自由球階段' };
 
     room.match.phase = enabled ? 'placing' : 'aiming';
     this.broadcastRoomState(room);
@@ -581,6 +589,60 @@ export class RoomManager {
   }
 
   /**
+   * 美式九號球合法開球後宣告推球（Push-Out）切換
+   */
+  declareNineBallPush(socket) {
+    const room = this.getRoomBySocket(socket);
+    if (!room || !room.match || room.match.modeId !== 'nineball') return { ok: false };
+    if (!this.canControlCurrentTurn(room, socket.id)) return { ok: false, error: '還沒輪到你' };
+    if (!room.match.nineBallPushAvailable || room.match.phase !== 'aiming') {
+      return { ok: false, error: '只有合法開球後的下一桿可使用推球（Push-Out）' };
+    }
+    room.match.nineBallPushActive = !room.match.nineBallPushActive;
+    const shooter = room.match.players[room.match.currentTurnIndex];
+    room.match.lastEvent = room.match.nineBallPushActive
+      ? `${shooter.name} 宣告【推球 Push-Out】！可將母球推至任意位置，對手隨後決定是否接打。`
+      : `${shooter.name} 取消推球宣告，恢復正常擊球。`;
+    room.match.lastEventType = 'info';
+    this.broadcastRoomState(room);
+    return { ok: true };
+  }
+
+  /**
+   * 美式九號球對手推球後的決策：'play'（接打）| 'pass'（讓推球方打）
+   */
+  handleNineBallPushChoice(socket, action) {
+    const room = this.getRoomBySocket(socket);
+    if (!room || !room.match || !room.match.nineBallPushChoice) return { ok: false };
+    if (!this.canControlCurrentTurn(room, socket.id)) return { ok: false, error: '只有目前輪到方可以決定' };
+    this.applyNineBallPushChoiceInternal(room, action);
+    return { ok: true };
+  }
+
+  applyNineBallPushChoiceInternal(room, action) {
+    const match = room.match;
+    const choice = match?.nineBallPushChoice;
+    if (!choice) return;
+    match.nineBallPushChoice = null;
+
+    if (action === 'pass') {
+      const pusherIdx = match.players.findIndex(p => p.id === choice.pusherId);
+      if (pusherIdx >= 0) {
+        match.currentTurnIndex = pusherIdx;
+      }
+      match.lastEvent = `對手選擇【讓回球權】！由 ${choice.pusherName} 親自處理剛才推球的球局。`;
+      match.lastEventType = 'info';
+      this.broadcastRoomState(room);
+      this.scheduleAITurnIfNeeded(room);
+      return;
+    }
+
+    match.lastEvent = `${match.players[match.currentTurnIndex].name} 選擇【直接接打】！`;
+    match.lastEventType = 'info';
+    this.broadcastRoomState(room);
+  }
+
+  /**
    * 請求回放上一桿慢動作
    */
   requestReplay(socket) {
@@ -660,6 +722,7 @@ export class RoomManager {
       pocketedMap: {},
       railsAfterContact: new Set(),
       railsTotal: new Set(),
+      objectRailHits: new Set(),
       jumpedOver: false
     };
 
@@ -721,6 +784,13 @@ export class RoomManager {
         const decision = chooseAISnookerFoulDecision(room.match, member.id, aiLevel);
         this.applySnookerFoulDecisionInternal(room, decision);
         if (decision === 'replay') return; // 已交回給犯規者重打
+      }
+
+      // 美式九號球對手推球（Push-Out）後，AI 智慧決定「自己接打」或「讓回去給對手處理！」
+      if (room.match.nineBallPushChoice && room.match.nineBallPushChoice.deciderId === member.id) {
+        const decision = chooseAINineBallPushDecision(room.match, member.id, aiLevel);
+        this.applyNineBallPushChoiceInternal(room, decision);
+        if (decision === 'pass') return;
       }
 
       const shot = computeAIShot(room.match, member.id, aiLevel);
@@ -1038,6 +1108,23 @@ export class RoomManager {
   }
 
   /**
+   * 3D 紳士真實擦巧克動作廣播（手持巧克在皮頭上畫圈擦拭＋真實沙沙擦巧克音效！）
+   */
+  triggerChalkRub(socket) {
+    const room = this.getRoomBySocket(socket);
+    if (!room) return;
+    const member = room.members.find(m => m.id === socket.id);
+    if (!member) return;
+    let actor = member;
+    if (room.roomType === 'local2p' && room.match) {
+      const curPlayer = room.match.players[room.match.currentTurnIndex];
+      const curMember = room.members.find(m => m.id === curPlayer?.id);
+      if (curMember) actor = curMember;
+    }
+    this.io.to(room.code).emit('avatar_chalk_rub', { id: actor.id, name: actor.name });
+  }
+
+  /**
    * 3D 紳士嘲諷／互動動作廣播（多人同步動作＋頭頂氣泡＋音效；對戰 AI 時 AI 還會反嘴！）
    */
   triggerTaunt(socket, { tauntId = 'beckon' } = {}) {
@@ -1144,6 +1231,7 @@ export class RoomManager {
             onEightBall: room.match.modeId === 'eightball'
               ? isPlayerOnEightBall(room.match, room.match.players[room.match.currentTurnIndex]?.id)
               : false,
+            snookerTelemetry: getSnookerTelemetry(room.match),
             targetHint: getTargetHint(room.match)
           }
         : null,

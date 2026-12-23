@@ -301,10 +301,11 @@ export function stepPhysics(balls, modeId, dt = PHYSICS_PARAMS.FIXED_DT) {
     }
   }
 
-  // 3. 球與庫邊（含圓弧袋角端點）碰撞
+  // 3. 球與庫邊（含美式 141°/102° 斜切袋喉與中式／司諾克圓弧袋角端點）碰撞
+  const allRails = geom.jaws && geom.jaws.length > 0 ? [...geom.rails, ...geom.jaws] : geom.rails;
   for (const b of balls) {
     if (b.pocketed) continue;
-    for (const rail of geom.rails) {
+    for (const rail of allRails) {
       const abx = rail.x2 - rail.x1;
       const abz = rail.z2 - rail.z1;
       const abLenSq = abx * abx + abz * abz;
@@ -333,17 +334,17 @@ export function stepPhysics(balls, modeId, dt = PHYSICS_PARAMS.FIXED_DT) {
           const tx = -nz;
           const tz = nx;
           const vt = b.vx * tx + b.vz * tz;
-          const isMainRail = t > 0.01 && t < 0.99;
+          const isMainRail = !rail.isJaw && t > 0.01 && t < 0.99;
 
           // 真實 Mathavan / Han K-55 庫邊動力學：
-          // 1. 高速撞擊橡膠壓縮吸能略高；袋角橡膠略軟（高速偏打容易晃袋震出）
+          // 1. 高速撞擊橡膠壓縮吸能略高；袋角／袋喉墊片略軟（高速偏打真實雙側晃袋 Jaw Rattle！）
           const impactSpeed = Math.abs(vn);
           // 2. 高桿吃庫回彈更有勁且略縮角，低桿咬呢吃庫回彈略緩且開角！
           const spinIntoRail = (b.ux - b.vx) * nx + (b.uz - b.vz) * nz; // 負值=高桿朝庫推進，正值=低桿反旋
           const topBackRestDelta = Math.max(-0.06, Math.min(0.05, -spinIntoRail * 0.028));
           const dynamicRest = isMainRail
             ? Math.max(0.68, Math.min(0.88, RESTITUTION_RAIL + topBackRestDelta - Math.min(4.5, impactSpeed) * 0.017))
-            : Math.max(0.60, RESTITUTION_RAIL - (modeId === 'nineball' ? 0.06 : 0.095) - Math.min(3.5, impactSpeed) * 0.015);
+            : Math.max(0.56, RESTITUTION_RAIL - (rail.isJaw ? 0.11 : (modeId === 'nineball' ? 0.06 : 0.095)) - Math.min(3.5, impactSpeed) * 0.016);
           const newVn = -vn * dynamicRest;
 
           // 3. 左右塞＋庫邊橡膠切向庫侖摩擦（順塞加速拉開角度、逆塞煞車縮角、斜角吃庫自然產生順塞！）
@@ -403,9 +404,10 @@ export function stepPhysics(balls, modeId, dt = PHYSICS_PARAMS.FIXED_DT) {
     }
   }
 
-  // 4. 球與球彈性碰撞（含多球開球叢集兩輪修正，避免開球重疊）
+  // 4. 球與球彈性碰撞（4 輪連續鬆弛求解，大幅提升 10/15 顆緊密開球堆的炸裂動量傳遞，無碰撞時提前結束零開銷！）
   const n = balls.length;
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 4; pass++) {
+    let hadContactInPass = false;
     for (let i = 0; i < n; i++) {
       const a = balls[i];
       if (a.pocketed) continue;
@@ -425,6 +427,7 @@ export function stepPhysics(balls, modeId, dt = PHYSICS_PARAMS.FIXED_DT) {
         }
 
         if (distSq < twoRSq && distSq > 1e-12) {
+          hadContactInPass = true;
           const rvxPre = b.vx - a.vx;
           const rvzPre = b.vz - a.vz;
           const relSpeedSq = rvxPre * rvxPre + rvzPre * rvzPre;
@@ -560,6 +563,7 @@ export function stepPhysics(balls, modeId, dt = PHYSICS_PARAMS.FIXED_DT) {
         }
       }
     }
+    if (!hadContactInPass) break;
   }
 
   return events;
@@ -592,6 +596,9 @@ export function advanceFrame(balls, modeId, frameDt, shotSummary = null) {
           shotSummary.railsAfterContact.add(rh.ballId);
         }
         shotSummary.railsTotal.add(rh.ballId);
+        if (shotSummary.objectRailHits && rh.ballId !== 0 && !String(rh.railId).startsWith('jaw_')) {
+          shotSummary.objectRailHits.add(rh.ballId);
+        }
       }
       for (const p of ev.pocketed) {
         shotSummary.pocketedOrder.push(p.ballId);
@@ -621,9 +628,10 @@ export function advanceFrame(balls, modeId, frameDt, shotSummary = null) {
 }
 
 /**
- * 計算瞄準輔助線（Ray-Circle 交點 + 幽靈球 + 目標球偏轉方向）
+ * 計算職業級瞄準輔助線（Ray-Circle 精準交點 + 3D 幽靈球 + 接觸點 + 目標球進袋偵測延伸線 +
+ * 真實高低桿母球弧線走位預覽 + 一庫解球帶塞反彈線）
  */
-export function computeAimPreview(balls, modeId, angle) {
+export function computeAimPreview(balls, modeId, angle, spinY = 0, spinX = 0) {
   const geom = getTableGeometry(modeId);
   const R = geom.table.ballRadius;
   const cue = balls.find(b => b.id === 0 && !b.pocketed);
@@ -679,15 +687,63 @@ export function computeAimPreview(balls, modeId, angle) {
   const ghostZ = cue.z + dz * bestT;
 
   let targetDir = null;
+  let contactX = null;
+  let contactZ = null;
+  let targetEndX = null;
+  let targetEndZ = null;
+  let targetPocketId = null;
   let cueDeflectDir = null;
+  let cueCurvePoints = null;
+  let railBounceEndX = null;
+  let railBounceEndZ = null;
 
   if (hitBall) {
     const nx = hitBall.x - ghostX;
     const nz = hitBall.z - ghostZ;
     const len = Math.hypot(nx, nz) || 1;
     targetDir = { x: nx / len, z: nz / len };
+    contactX = (ghostX + hitBall.x) * 0.5;
+    contactZ = (ghostZ + hitBall.z) * 0.5;
 
-    // 母球撞擊後的 90 度切線分離方向
+    // 計算目標球前進路徑直到第一個袋口、阻擋球或庫邊（上限 1.45m），精準鎖定是否對準進袋！
+    let tObjMax = 1.45;
+    if (targetDir.x > 1e-6) tObjMax = Math.min(tObjMax, (geom.halfL - hitBall.x) / targetDir.x);
+    if (targetDir.x < -1e-6) tObjMax = Math.min(tObjMax, (-geom.halfL - hitBall.x) / targetDir.x);
+    if (targetDir.z > 1e-6) tObjMax = Math.min(tObjMax, (geom.halfW - hitBall.z) / targetDir.z);
+    if (targetDir.z < -1e-6) tObjMax = Math.min(tObjMax, (-geom.halfW - hitBall.z) / targetDir.z);
+
+    // 檢查目標球前進路線是否先撞到另一顆球
+    for (const ob of balls) {
+      if (ob.id === 0 || ob.id === hitBall.id || ob.pocketed) continue;
+      const ox = ob.x - hitBall.x;
+      const oz = ob.z - hitBall.z;
+      const proj = ox * targetDir.x + oz * targetDir.z;
+      if (proj <= 0 || proj >= tObjMax) continue;
+      const perpSq = (ox * ox + oz * oz) - proj * proj;
+      if (perpSq < twoRSq) {
+        const hitT = proj - Math.sqrt(twoRSq - perpSq);
+        if (hitT > 0.001 && hitT < tObjMax) tObjMax = hitT;
+      }
+    }
+
+    // 檢查目標球延伸線是否直接落入任一袋口捕捉範圍！
+    for (const pk of geom.pockets) {
+      const px = pk.x - hitBall.x;
+      const pz = pk.z - hitBall.z;
+      const proj = px * targetDir.x + pz * targetDir.z;
+      if (proj <= 0 || proj > tObjMax + pk.r * 1.1) continue;
+      const perp = Math.abs(px * targetDir.z - pz * targetDir.x);
+      if (perp <= pk.r * 0.72) {
+        targetPocketId = pk.id;
+        tObjMax = Math.min(tObjMax + pk.r * 0.6, proj);
+        break;
+      }
+    }
+
+    targetEndX = hitBall.x + targetDir.x * Math.max(0.12, tObjMax);
+    targetEndZ = hitBall.z + targetDir.z * Math.max(0.12, tObjMax);
+
+    // 母球撞擊後的 90 度切線分離方向 ＋ 依高低桿 (spinY) 即時彎曲的真實跟進／拉桿走位弧線！
     const dot = dx * targetDir.x + dz * targetDir.z;
     const cx = dx - dot * targetDir.x;
     const cz = dz - dot * targetDir.z;
@@ -695,12 +751,61 @@ export function computeAimPreview(balls, modeId, angle) {
     if (clen > 0.05) {
       cueDeflectDir = { x: cx / clen, z: cz / clen };
     }
+
+    const clampedSY = Math.max(-1, Math.min(1, spinY || 0));
+    const spinPull = clampedSY * dot * 0.28;
+    if (clen > 0.04 || Math.abs(spinPull) > 0.025) {
+      cueCurvePoints = [];
+      const steps = 12;
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const bend = u * u;
+        const px = ghostX + cx * 0.26 * u + dx * spinPull * bend;
+        const pz = ghostZ + cz * 0.26 * u + dz * spinPull * bend;
+        cueCurvePoints.push({
+          x: Math.max(-geom.halfL + R, Math.min(geom.halfL - R, px)),
+          z: Math.max(-geom.halfW + R, Math.min(geom.halfW - R, pz))
+        });
+      }
+    }
   } else if (hitNormal) {
+    // 瞄準庫邊一庫解球：依入射反射角＋左右塞 (spinX) 即時預判吃庫後的真實反彈路線！
     const dot = dx * hitNormal.x + dz * hitNormal.z;
-    cueDeflectDir = {
-      x: dx - 2 * dot * hitNormal.x,
-      z: dz - 2 * dot * hitNormal.z
-    };
+    let rx = dx - 2 * dot * hitNormal.x;
+    let rz = dz - 2 * dot * hitNormal.z;
+    const clampedSX = Math.max(-1, Math.min(1, spinX || 0));
+    if (Math.abs(clampedSX) > 0.03) {
+      // 庫邊切線方向加入左右塞偏移角（約 ±14°）
+      const tx = -hitNormal.z;
+      const tz = hitNormal.x;
+      const shift = -clampedSX * 0.25;
+      rx += tx * shift;
+      rz += tz * shift;
+      const rLen = Math.hypot(rx, rz) || 1;
+      rx /= rLen;
+      rz /= rLen;
+    }
+    cueDeflectDir = { x: rx, z: rz };
+
+    let tBounce = 0.92;
+    if (rx > 1e-6) tBounce = Math.min(tBounce, (maxX - ghostX) / rx);
+    if (rx < -1e-6) tBounce = Math.min(tBounce, (minX - ghostX) / rx);
+    if (rz > 1e-6) tBounce = Math.min(tBounce, (maxZ - ghostZ) / rz);
+    if (rz < -1e-6) tBounce = Math.min(tBounce, (minZ - ghostZ) / rz);
+    for (const ob of balls) {
+      if (ob.id === 0 || ob.pocketed) continue;
+      const ox = ob.x - ghostX;
+      const oz = ob.z - ghostZ;
+      const proj = ox * rx + oz * rz;
+      if (proj <= 0 || proj >= tBounce) continue;
+      const perpSq = (ox * ox + oz * oz) - proj * proj;
+      if (perpSq < twoRSq) {
+        const hitT = proj - Math.sqrt(twoRSq - perpSq);
+        if (hitT > 0.001 && hitT < tBounce) tBounce = hitT;
+      }
+    }
+    railBounceEndX = ghostX + rx * Math.max(0.08, tBounce);
+    railBounceEndZ = ghostZ + rz * Math.max(0.08, tBounce);
   }
 
   return {
@@ -711,8 +816,16 @@ export function computeAimPreview(balls, modeId, angle) {
     hitBallId: hitBall ? hitBall.id : null,
     hitBallX: hitBall ? hitBall.x : null,
     hitBallZ: hitBall ? hitBall.z : null,
+    contactX,
+    contactZ,
     targetDir,
-    cueDeflectDir
+    targetEndX,
+    targetEndZ,
+    targetPocketId,
+    cueDeflectDir,
+    cueCurvePoints,
+    railBounceEndX,
+    railBounceEndZ
   };
 }
 

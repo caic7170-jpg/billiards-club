@@ -48,8 +48,15 @@ export class UIController {
       minimapBox: document.getElementById('minimap-box'),
       minimapCanvas: document.getElementById('minimap-canvas'),
       hudScoreboard: document.getElementById('hud-scoreboard'),
+      snookerTelemetryBar: document.getElementById('snooker-telemetry-bar'),
       hudTargetHint: document.getElementById('hud-target-hint'),
       hudEventBanner: document.getElementById('hud-event-banner'),
+      shotBadgeBanner: document.getElementById('shot-badge-banner'),
+      nineBallPushBar: document.getElementById('nineball-push-bar'),
+      nineBallPushLabel: document.getElementById('nineball-push-label'),
+      btnPushDeclare: document.getElementById('btn-push-declare'),
+      btnPushPlay: document.getElementById('btn-push-play'),
+      btnPushPass: document.getElementById('btn-push-pass'),
       callPocketBar: document.getElementById('call-pocket-bar'),
       callPocketBtns: document.querySelectorAll('#call-pocket-bar .pro-chip'),
       snookerFoulBar: document.getElementById('snooker-foul-bar'),
@@ -58,7 +65,7 @@ export class UIController {
       btnSnookerFreeball: document.getElementById('btn-snooker-freeball'),
       hudBallRack: document.getElementById('hud-ball-rack'),
 
-      // 右上工具列
+      // 右上工具列（精簡兩排高質感控制列）
       btnCamFp: document.getElementById('btn-cam-fp'),
       btnCamWalk: document.getElementById('btn-cam-walk'),
       btnCamOrbit: document.getElementById('btn-cam-orbit'),
@@ -67,22 +74,53 @@ export class UIController {
       btnTaunt: document.getElementById('btn-taunt'),
       tauntPopover: document.getElementById('taunt-popover'),
       tauntOptBtns: document.querySelectorAll('.taunt-opt'),
+      btnChalkRub: document.getElementById('btn-chalk-rub'),
       btnChalkToss: document.getElementById('btn-chalk-toss'),
       btnUndo: document.getElementById('btn-undo'),
       btnPlaceCue: document.getElementById('btn-place-cue'),
       btnAimGuide: document.getElementById('btn-aim-guide'),
-      btnFeltTheme: document.getElementById('btn-felt-theme'),
-      btnCueSkin: document.getElementById('btn-cue-skin'),
       btnReplay: document.getElementById('btn-replay'),
       btnConcede: document.getElementById('btn-concede'),
+      btnOpenSettings: document.getElementById('btn-open-settings'),
+      btnHomeSettings: document.getElementById('btn-home-settings'),
       btnRulesModal: document.getElementById('btn-rules-modal'),
-      btnBgm: document.getElementById('btn-bgm'),
       btnMute: document.getElementById('btn-mute'),
       btnBackLobby: document.getElementById('btn-back-lobby'),
       btnExitRoom: document.getElementById('btn-exit-room'),
 
-      // 擊球控制面板（力道桿＋母球旋轉盤）
+      // 完整設定彈窗（畫質、外觀、靈敏度微調、音量與偏好）
+      settingsModal: document.getElementById('settings-modal'),
+      btnCloseSettings: document.getElementById('btn-close-settings'),
+      btnResetSettings: document.getElementById('btn-reset-settings'),
+      setQuality: document.getElementById('set-quality'),
+      setFeltTheme: document.getElementById('set-felt-theme'),
+      setCueSkin: document.getElementById('set-cue-skin'),
+      setHatStyle: document.getElementById('set-hat-style'),
+      setAccentColor: document.getElementById('set-accent-color'),
+      setAimGuide: document.getElementById('set-aim-guide'),
+      setMouseSens: document.getElementById('set-mouse-sens'),
+      valMouseSens: document.getElementById('val-mouse-sens'),
+      setKeySens: document.getElementById('set-key-sens'),
+      valKeySens: document.getElementById('val-key-sens'),
+      setShiftFactor: document.getElementById('set-shift-factor'),
+      valShiftFactor: document.getElementById('val-shift-factor'),
+      setChargeSpeed: document.getElementById('set-charge-speed'),
+      valChargeSpeed: document.getElementById('val-charge-speed'),
+      setSfxVol: document.getElementById('set-sfx-vol'),
+      valSfxVol: document.getElementById('val-sfx-vol'),
+      setBgmVol: document.getElementById('set-bgm-vol'),
+      valBgmVol: document.getElementById('val-bgm-vol'),
+      setBgmOn: document.getElementById('set-bgm-on'),
+      setAutoReplay: document.getElementById('set-auto-replay'),
+      setShowMinimap: document.getElementById('set-show-minimap'),
+      setShowHint: document.getElementById('set-show-hint'),
+
+      // 擊球控制面板（精密微調＋力道桿＋母球旋轉盤＋仰角）
       shotControls: document.getElementById('shot-controls'),
+      btnNudgeLeft: document.getElementById('btn-nudge-left'),
+      btnNudgeRight: document.getElementById('btn-nudge-right'),
+      btnFocusZoom: document.getElementById('btn-focus-zoom'),
+      btnNextTarget: document.getElementById('btn-next-target'),
       powerTrack: document.getElementById('power-track'),
       powerFill: document.getElementById('power-fill'),
       powerValue: document.getElementById('power-value'),
@@ -241,18 +279,113 @@ export class UIController {
         this.el.tauntPopover.classList.add('hidden');
       }
     });
-    this.el.btnChalkToss.addEventListener('click', () => this.cb.onChalkToss());
-    this.el.btnUndo.addEventListener('click', () => this.cb.onUndo());
-    this.el.btnPlaceCue.addEventListener('click', () => this.cb.onTogglePlacing());
-    this.el.btnAimGuide.addEventListener('click', () => this.cb.onCycleAimGuide());
-    this.el.btnFeltTheme.addEventListener('click', () => this.cb.onCycleFeltTheme());
-    this.el.btnCueSkin.addEventListener('click', () => this.cb.onCycleCueSkin());
-    this.el.btnReplay.addEventListener('click', () => this.cb.onRequestReplay());
-    this.el.btnConcede.addEventListener('click', () => this.cb.onConcede());
-    this.el.btnBgm.addEventListener('click', () => this.cb.onToggleBGM());
-    this.el.btnMute.addEventListener('click', () => this.cb.onToggleMute());
-    this.el.btnToggleMinimap.addEventListener('click', () => this.toggleMinimap());
-    this.el.btnSkipReplay.addEventListener('click', () => this.cb.onSkipReplay());
+    this.el.btnChalkRub.addEventListener('click', () => {
+      this.cb.onChalkRub();
+      this.el.btnChalkRub.blur();
+    });
+    this.el.btnChalkToss.addEventListener('click', () => {
+      this.cb.onChalkToss();
+      this.el.btnChalkToss.blur();
+    });
+    const openSettings = () => {
+      this.el.settingsModal.classList.remove('hidden');
+    };
+    this.el.btnOpenSettings.addEventListener('click', () => {
+      openSettings();
+      this.el.btnOpenSettings.blur();
+    });
+    this.el.btnHomeSettings?.addEventListener('click', openSettings);
+    this.el.btnCloseSettings.addEventListener('click', () => {
+      this.el.settingsModal.classList.add('hidden');
+      this.el.btnCloseSettings.blur();
+    });
+    this.el.settingsModal.addEventListener('click', (e) => {
+      if (e.target === this.el.settingsModal) this.el.settingsModal.classList.add('hidden');
+    });
+    this.el.btnResetSettings.addEventListener('click', () => {
+      this.cb.onResetPrefs();
+      this.el.btnResetSettings.blur();
+    });
+
+    // 綁定設定彈窗所有即時控制項（自動同步大廳選單與 localStorage！）
+    const emitPref = (patch) => this.cb.onUpdatePref(patch);
+    this.el.setQuality.addEventListener('change', () => emitPref({ highQuality: this.el.setQuality.value === 'high' }));
+    this.el.setFeltTheme.addEventListener('change', () => emitPref({ feltTheme: this.el.setFeltTheme.value }));
+    this.el.setCueSkin.addEventListener('change', () => emitPref({ cueSkin: this.el.setCueSkin.value }));
+    this.el.setHatStyle.addEventListener('change', () => emitPref({ hatStyle: this.el.setHatStyle.value }));
+    this.el.setAccentColor.addEventListener('change', () => emitPref({ colorIndex: Number(this.el.setAccentColor.value) || 0 }));
+    this.el.setAimGuide.addEventListener('change', () => emitPref({ aimGuide: this.el.setAimGuide.value }));
+
+    const bindSlider = (inputEl, labelEl, key, fmt) => {
+      inputEl.addEventListener('input', () => {
+        const val = Number(inputEl.value);
+        labelEl.textContent = fmt(val);
+        emitPref({ [key]: val });
+      });
+      const blurMe = () => inputEl.blur();
+      inputEl.addEventListener('change', blurMe);
+      inputEl.addEventListener('pointerup', blurMe);
+    };
+    bindSlider(this.el.setMouseSens, this.el.valMouseSens, 'mouseSens', v => `${v.toFixed(1)}×`);
+    bindSlider(this.el.setKeySens, this.el.valKeySens, 'keySens', v => `${v.toFixed(1)}×`);
+    bindSlider(this.el.setShiftFactor, this.el.valShiftFactor, 'shiftFactor', v => `${v.toFixed(2)}×`);
+    bindSlider(this.el.setChargeSpeed, this.el.valChargeSpeed, 'chargeSpeed', v => `${v.toFixed(1)}×`);
+    bindSlider(this.el.setSfxVol, this.el.valSfxVol, 'sfxVolume', v => `${Math.round(v)}%`);
+    bindSlider(this.el.setBgmVol, this.el.valBgmVol, 'bgmVolume', v => `${Math.round(v)}%`);
+
+    this.el.setBgmOn.addEventListener('change', () => emitPref({ bgmEnabled: this.el.setBgmOn.checked }));
+    this.el.setAutoReplay.addEventListener('change', () => emitPref({ autoReplay: this.el.setAutoReplay.checked }));
+    this.el.setShowMinimap.addEventListener('change', () => emitPref({ showMinimap: this.el.setShowMinimap.checked }));
+    this.el.setShowHint.addEventListener('change', () => emitPref({ showHint: this.el.setShowHint.checked }));
+
+    this.el.btnPushDeclare.addEventListener('click', () => {
+      this.cb.onNineBallPushDeclare();
+      this.el.btnPushDeclare.blur();
+    });
+    this.el.btnPushPlay.addEventListener('click', () => {
+      this.cb.onNineBallPushChoice('play');
+      this.el.btnPushPlay.blur();
+    });
+    this.el.btnPushPass.addEventListener('click', () => {
+      this.cb.onNineBallPushChoice('pass');
+      this.el.btnPushPass.blur();
+    });
+
+    // 精密微調步進按鈕（單擊精準微移 0.10°，按住 180ms 以上自動超緩慢平滑移動！）
+    const bindNudgeBtn = (btn, dir) => {
+      let holdTimer = null;
+      const stopHold = () => {
+        if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+        this.cb.onNudgeHold(0);
+        btn.blur();
+      };
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        this.cb.onNudgeStep(dir);
+        holdTimer = setTimeout(() => this.cb.onNudgeHold(dir), 180);
+      });
+      btn.addEventListener('pointerup', stopHold);
+      btn.addEventListener('pointerleave', stopHold);
+      btn.addEventListener('pointercancel', stopHold);
+    };
+    bindNudgeBtn(this.el.btnNudgeLeft, -1);
+    bindNudgeBtn(this.el.btnNudgeRight, 1);
+    this.el.btnFocusZoom.addEventListener('click', () => {
+      this.cb.onToggleFocusZoom();
+      this.el.btnFocusZoom.blur();
+    });
+    this.el.btnNextTarget.addEventListener('click', () => {
+      this.cb.onNextTarget();
+      this.el.btnNextTarget.blur();
+    });
+    this.el.btnUndo.addEventListener('click', () => { this.cb.onUndo(); this.el.btnUndo.blur(); });
+    this.el.btnPlaceCue.addEventListener('click', () => { this.cb.onTogglePlacing(); this.el.btnPlaceCue.blur(); });
+    this.el.btnAimGuide.addEventListener('click', () => { this.cb.onCycleAimGuide(); this.el.btnAimGuide.blur(); });
+    this.el.btnReplay.addEventListener('click', () => { this.cb.onRequestReplay(); this.el.btnReplay.blur(); });
+    this.el.btnConcede.addEventListener('click', () => { this.cb.onConcede(); this.el.btnConcede.blur(); });
+    this.el.btnMute.addEventListener('click', () => { this.cb.onToggleMute(); this.el.btnMute.blur(); });
+    this.el.btnToggleMinimap.addEventListener('click', () => { this.toggleMinimap(); this.el.btnToggleMinimap.blur(); });
+    this.el.btnSkipReplay.addEventListener('click', () => { this.cb.onSkipReplay(); this.el.btnSkipReplay.blur(); });
 
     this.el.callPocketBtns.forEach((btn) => {
       btn.addEventListener('click', () => this.cb.onCallPocket(btn.dataset.pocket));
@@ -306,15 +439,25 @@ export class UIController {
       this.el.chatPanel.classList.toggle('collapsed');
     });
 
-    // 母球打點盤（高低桿／左右塞）
+    // 母球打點盤（高低桿／左右塞，支援按住 Shift 超精細微調！）
     let draggingSpin = false;
-    const updateSpinFromPointer = (clientX, clientY) => {
+    let lastSpinClientX = 0;
+    let lastSpinClientY = 0;
+    const updateSpinFromPointer = (clientX, clientY, fine = false) => {
       const rect = this.el.spinPad.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
       const maxR = rect.width * 0.42;
-      let dx = (clientX - cx) / maxR;
-      let dy = -(clientY - cy) / maxR; // 往上為高桿 (+Y)
+      let dx, dy;
+      if (fine) {
+        dx = this.spinX + ((clientX - lastSpinClientX) / maxR) * 0.30;
+        dy = this.spinY - ((clientY - lastSpinClientY) / maxR) * 0.30;
+      } else {
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        dx = (clientX - cx) / maxR;
+        dy = -(clientY - cy) / maxR; // 往上為高桿 (+Y)
+      }
+      lastSpinClientX = clientX;
+      lastSpinClientY = clientY;
       const len = Math.hypot(dx, dy);
       if (len > 1) {
         dx /= len;
@@ -324,11 +467,13 @@ export class UIController {
     };
     this.el.spinPad.addEventListener('pointerdown', (e) => {
       draggingSpin = true;
+      lastSpinClientX = e.clientX;
+      lastSpinClientY = e.clientY;
       this.el.spinPad.setPointerCapture(e.pointerId);
-      updateSpinFromPointer(e.clientX, e.clientY);
+      updateSpinFromPointer(e.clientX, e.clientY, false);
     });
     this.el.spinPad.addEventListener('pointermove', (e) => {
-      if (draggingSpin) updateSpinFromPointer(e.clientX, e.clientY);
+      if (draggingSpin) updateSpinFromPointer(e.clientX, e.clientY, e.shiftKey);
     });
     this.el.spinPad.addEventListener('pointerup', () => { draggingSpin = false; });
     this.el.btnResetSpin.addEventListener('click', () => {
@@ -413,12 +558,36 @@ export class UIController {
       } else {
         this.el.controlsHint.innerHTML =
           '<span><b>左鍵拖曳 / A·D</b> 瞄準</span>' +
-          '<span><b>Shift</b> 微調</span>' +
-          '<span><b>按住 Space 或拉右側力道桿</b> 出桿</span>' +
-          '<span><b>E / W·S</b> 起身走動</span>' +
-          '<span><b>G</b> 開關輔助線</span>';
+          '<span><b>Shift / Alt</b> 狙擊微調</span>' +
+          '<span><b>Ctrl</b> 放大</span>' +
+          '<span><b>Space</b> 出桿 (Shift+Space 慢控)</span>' +
+          '<span><b>N</b> 切球 · <b>X</b> 擦巧克 · <b>E</b> 走動</span>';
       }
     }
+  }
+
+  setFocusZoomButton(active) {
+    this.el.btnFocusZoom?.classList.toggle('active', Boolean(active));
+  }
+
+  setQualityButton(high) {
+    if (!this.el.btnQuality) return;
+    this.el.btnQuality.classList.toggle('active', Boolean(high));
+    this.el.btnQuality.textContent = high ? '✨ 電影畫質' : '⚡ 流暢畫質';
+  }
+
+  showShotBadge(badge) {
+    if (!this.el.shotBadgeBanner) return;
+    clearTimeout(this.shotBadgeTimer);
+    if (!badge?.text) {
+      this.el.shotBadgeBanner.classList.add('hidden');
+      return;
+    }
+    this.el.shotBadgeBanner.textContent = badge.text;
+    this.el.shotBadgeBanner.className = `shot-badge ${badge.kind || 'gold'}`;
+    this.shotBadgeTimer = setTimeout(() => {
+      this.el.shotBadgeBanner.classList.add('hidden');
+    }, 3400);
   }
 
   setMutedButton(muted) {
@@ -427,8 +596,49 @@ export class UIController {
   }
 
   setBgmButton(enabled) {
-    this.el.btnBgm.classList.toggle('active', enabled);
-    this.el.btnBgm.textContent = enabled ? '🎷 爵士：開' : '🎷 爵士';
+    if (this.el.setBgmOn) this.el.setBgmOn.checked = Boolean(enabled);
+  }
+
+  /**
+   * 將記憶的完整玩家偏好同步套用到設定彈窗與首頁選單
+   */
+  syncPrefsUI(prefs) {
+    if (!prefs) return;
+    this.el.setQuality.value = prefs.highQuality ? 'high' : 'fast';
+    this.el.setFeltTheme.value = prefs.feltTheme;
+    this.el.feltThemeSelect.value = prefs.feltTheme;
+    this.el.setCueSkin.value = prefs.cueSkin;
+    this.el.cueSkinSelect.value = prefs.cueSkin;
+    this.el.setHatStyle.value = prefs.hatStyle;
+    this.el.hatStyleSelect.value = prefs.hatStyle;
+    this.el.setAccentColor.value = String(prefs.colorIndex ?? 0);
+    this.el.accentColorSelect.value = String(prefs.colorIndex ?? 0);
+    this.el.setAimGuide.value = prefs.aimGuide;
+    this.el.aimGuideSelect.value = prefs.aimGuide;
+    if (prefs.playerName && !this.el.playerNameInput.dataset.edited) {
+      this.el.playerNameInput.value = prefs.playerName;
+    }
+
+    this.el.setMouseSens.value = String(prefs.mouseSens);
+    this.el.valMouseSens.textContent = `${Number(prefs.mouseSens).toFixed(1)}×`;
+    this.el.setKeySens.value = String(prefs.keySens);
+    this.el.valKeySens.textContent = `${Number(prefs.keySens).toFixed(1)}×`;
+    this.el.setShiftFactor.value = String(prefs.shiftFactor);
+    this.el.valShiftFactor.textContent = `${Number(prefs.shiftFactor).toFixed(2)}×`;
+    this.el.setChargeSpeed.value = String(prefs.chargeSpeed);
+    this.el.valChargeSpeed.textContent = `${Number(prefs.chargeSpeed).toFixed(1)}×`;
+    this.el.setSfxVol.value = String(prefs.sfxVolume);
+    this.el.valSfxVol.textContent = `${Math.round(prefs.sfxVolume)}%`;
+    this.el.setBgmVol.value = String(prefs.bgmVolume);
+    this.el.valBgmVol.textContent = `${Math.round(prefs.bgmVolume)}%`;
+
+    this.el.setBgmOn.checked = Boolean(prefs.bgmEnabled);
+    this.el.setAutoReplay.checked = Boolean(prefs.autoReplay);
+    this.el.setShowMinimap.checked = Boolean(prefs.showMinimap);
+    this.el.setShowHint.checked = Boolean(prefs.showHint);
+
+    this.el.minimapBox.classList.toggle('hidden', !prefs.showMinimap);
+    this.el.controlsHint.classList.toggle('hidden', !prefs.showHint);
   }
 
   setElevationUI(elev01) {
@@ -647,8 +857,45 @@ export class UIController {
       this.el.btnSnookerFreeball.classList.toggle('hidden', !foulChoice.canFreeBall);
     }
 
+    // 美式九號球 WPA 推球（Push-Out）宣告／對手接打或讓回決策條
+    const pushChoice = match?.nineBallPushChoice;
+    const canDeclarePush = Boolean(
+      canControlTurn && match && match.modeId === 'nineball' &&
+      match.nineBallPushAvailable && match.phase === 'aiming'
+    );
+    const showPushChoice = Boolean(
+      canControlTurn && pushChoice && match.phase === 'aiming'
+    );
+    this.el.nineBallPushBar.classList.toggle('hidden', !(canDeclarePush || showPushChoice));
+    if (showPushChoice) {
+      this.el.nineBallPushLabel.textContent = `⚡ ${pushChoice.pusherName} 已推球，請選擇：`;
+      this.el.btnPushDeclare.classList.add('hidden');
+      this.el.btnPushPlay.classList.remove('hidden');
+      this.el.btnPushPass.classList.remove('hidden');
+    } else if (canDeclarePush) {
+      this.el.nineBallPushLabel.textContent = '⚡ 開球後首桿特權：';
+      this.el.btnPushDeclare.classList.remove('hidden');
+      this.el.btnPushDeclare.classList.toggle('active', Boolean(match.nineBallPushActive));
+      this.el.btnPushDeclare.textContent = match.nineBallPushActive ? '✓ 已宣告推球（再點取消）' : '宣告推球 (Push-Out)';
+      this.el.btnPushPlay.classList.add('hidden');
+      this.el.btnPushPass.classList.add('hidden');
+    }
+
+    // 司諾克 WST 職業轉播即時資訊條（剩餘最高分、分差與超分斯諾克桿數！）
+    const st = match?.snookerTelemetry;
+    if (st && match.modeId.startsWith('snooker') && match.phase !== 'frame_over') {
+      const overHtml = st.isOverScore
+        ? `<span class="over-warn">🔥 已超分！落後方需做 ${st.snookersRequired} 桿斯諾克</span>`
+        : (match.players.length === 2 ? `<span>分差：${st.leadDiff}</span>` : '');
+      this.el.snookerTelemetryBar.innerHTML = `<span>檯面剩餘最高：<b>${st.pointsRemaining}</b> 分</span>${overHtml}`;
+      this.el.snookerTelemetryBar.classList.remove('hidden');
+    } else {
+      this.el.snookerTelemetryBar.classList.add('hidden');
+    }
+
     const canPlace = Boolean(
-      canControlTurn && match && match.ballInHand &&
+      canControlTurn && match &&
+      (match.ballInHand || room.roomType === 'solo') &&
       (match.phase === 'aiming' || match.phase === 'placing')
     );
     this.el.btnPlaceCue.classList.toggle('hidden', !canPlace);
@@ -681,22 +928,34 @@ export class UIController {
       this.el.frameOverDesc.textContent = match.lastEvent;
 
       if (match.modeId.startsWith('snooker')) {
-        this.el.frameOverStats.innerHTML = match.players.map(p => `
-          <div class="stat-pill">
-            <strong>${escapeHtml(p.name)}</strong>
-            <span>得分：${match.scores[p.id] || 0}</span>
-            <span>最高單桿：${match.highestBreaks[p.id] || 0}</span>
-          </div>
-        `).join('');
-      } else {
-        this.el.frameOverStats.innerHTML = room.members
-          .filter(m => m.role === 'player')
-          .map(m => `
+        this.el.frameOverStats.innerHTML = match.players.map(p => {
+          const shots = match.shotsTaken?.[p.id] || 0;
+          const pots = match.potsMade?.[p.id] || 0;
+          const acc = shots > 0 ? Math.round((pots / shots) * 100) : 0;
+          return `
             <div class="stat-pill">
-              <strong>${escapeHtml(m.name)}</strong>
-              <span>累計勝場：${m.wins}</span>
+              <strong>${escapeHtml(p.name)}</strong>
+              <span>得分：${match.scores[p.id] || 0}</span>
+              <span>最高單桿：${match.highestBreaks[p.id] || 0}</span>
+              <span>進球率：${acc}%（${pots}/${shots}）</span>
             </div>
-          `).join('');
+          `;
+        }).join('');
+      } else {
+        this.el.frameOverStats.innerHTML = match.players.map(p => {
+          const member = room.members.find(m => m.id === p.id);
+          const shots = match.shotsTaken?.[p.id] || 0;
+          const pots = match.potsMade?.[p.id] || 0;
+          const acc = shots > 0 ? Math.round((pots / shots) * 100) : 0;
+          const streak = match.highestStreaks?.[p.id] || 0;
+          return `
+            <div class="stat-pill">
+              <strong>${escapeHtml(p.name)}</strong>
+              <span>累計勝場：${member?.wins || 0}</span>
+              <span>進球率：${acc}% · 最高連進：${streak}</span>
+            </div>
+          `;
+        }).join('');
       }
 
       this.el.btnNextFrame.classList.toggle('hidden', !isHost);
@@ -723,7 +982,16 @@ export class UIController {
         sub = `${sc} 分${brk > 0 ? ` · 單桿 ${brk}` : ''}`;
       } else if (isEight && !match.eightBallOpen) {
         const grp = match.eightBallGroups[p.id];
-        sub = grp === 'solids' ? `全色 (1-7) · 勝${wins}` : grp === 'stripes' ? `花色 (9-15) · 勝${wins}` : sub;
+        if (grp === 'solids' || grp === 'stripes') {
+          const left = match.balls.filter(b => !b.pocketed && (grp === 'solids' ? (b.id >= 1 && b.id <= 7) : (b.id >= 9 && b.id <= 15))).length;
+          sub = left === 0
+            ? `🎯 聽牌打 8 號 · 勝${wins}`
+            : `${grp === 'solids' ? '全色' : '花色'} 剩${left} · 勝${wins}`;
+        }
+      } else if (match.modeId === 'nineball' && match.players.length === 2) {
+        const fouls = match.consecutiveFouls?.[p.id] || 0;
+        if (fouls >= 2) sub = `⚠️ 連犯2次 · 勝 ${wins}`;
+        else if (fouls === 1) sub = `犯1 · 勝 ${wins}`;
       }
 
       return `

@@ -350,7 +350,50 @@ export function getTableGeometry(modeId) {
     { x1:  halfL, z1: -halfW + t.cornerGap, x2:  halfL, z2:  halfW - t.cornerGap, id: 'right' }
   ];
 
-  return { table: t, halfL, halfW, pockets, rails };
+  // 美式九號球專屬：真實 141° 底袋與 102° 中袋斜切袋喉物理牆（呈現真實順暢導袋與高速偏打雙側晃袋 Jaw Rattle！）
+  const jaws = [];
+  if (t.pocketStyle === 'american') {
+    const cLen = 0.044;
+    const cCos = Math.cos(0.68); // 39° 外斜（與庫邊成 141°）
+    const cSin = Math.sin(0.68);
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const lx = sx * (halfL - t.cornerGap);
+        const lz = sz * halfW;
+        jaws.push({
+          x1: lx, z1: lz,
+          x2: lx + sx * cLen * cCos, z2: lz + sz * cLen * cSin,
+          id: `jaw-c-${sx > 0 ? 'r' : 'l'}${sz > 0 ? 'b' : 't'}-h`,
+          isJaw: true
+        });
+        const ex = sx * halfL;
+        const ez = sz * (halfW - t.cornerGap);
+        jaws.push({
+          x1: ex, z1: ez,
+          x2: ex + sx * cLen * cSin, z2: ez + sz * cLen * cCos,
+          id: `jaw-c-${sx > 0 ? 'r' : 'l'}${sz > 0 ? 'b' : 't'}-v`,
+          isJaw: true
+        });
+      }
+    }
+    const sLen = 0.036;
+    const sSin = Math.sin(0.21); // 12° 內傾（與庫邊成 102°）
+    const sCos = Math.cos(0.21);
+    for (const sz of [-1, 1]) {
+      for (const sx of [-1, 1]) {
+        const jx = sx * t.sideGap;
+        const jz = sz * halfW;
+        jaws.push({
+          x1: jx, z1: jz,
+          x2: jx - sx * sLen * sSin, z2: jz + sz * sLen * sCos,
+          id: `jaw-s-${sz > 0 ? 'b' : 't'}-${sx > 0 ? 'r' : 'l'}`,
+          isJaw: true
+        });
+      }
+    }
+  }
+
+  return { table: t, halfL, halfW, pockets, rails, jaws };
 }
 
 /**

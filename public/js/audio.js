@@ -6,6 +6,10 @@ export class SoundEngine {
   constructor() {
     this.ctx = null;
     this.muted = false;
+    this.sfxVolume = 0.90;
+    this.bgmVolume = 0.65;
+    this.sfxBus = null;
+    this.bgmBus = null;
     this.bgmEnabled = false;
     this.bgmTimer = null;
     this.bgmStep = 0;
@@ -20,12 +24,38 @@ export class SoundEngine {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx();
+      this.sfxBus = this.ctx.createGain();
+      this.sfxBus.gain.value = this.sfxVolume;
+      this.sfxBus.connect(this.ctx.destination);
+      this.bgmBus = this.ctx.createGain();
+      this.bgmBus.gain.value = this.bgmVolume;
+      this.bgmBus.connect(this.ctx.destination);
       this.initRollingNoise();
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  setSfxVolume(v) {
+    this.sfxVolume = Math.max(0, Math.min(1, Number(v)));
+    if (this.sfxBus && this.ctx) {
+      this.sfxBus.gain.setTargetAtTime(this.sfxVolume, this.ctx.currentTime, 0.03);
+    }
+  }
+
+  setBgmVolume(v) {
+    this.bgmVolume = Math.max(0, Math.min(1, Number(v)));
+    if (this.bgmBus && this.ctx) {
+      this.bgmBus.gain.setTargetAtTime(this.bgmVolume, this.ctx.currentTime, 0.03);
+    }
+  }
+
+  setBGM(enabled) {
+    const next = Boolean(enabled);
+    if (this.bgmEnabled === next) return this.bgmEnabled;
+    return this.toggleBGM();
   }
 
   /**
@@ -55,7 +85,7 @@ export class SoundEngine {
 
     const gain = this.ctx.createGain();
     gain.gain.value = 0;
-    src.connect(bp).connect(gain).connect(this.ctx.destination);
+    src.connect(bp).connect(gain).connect(this.sfxBus || this.ctx.destination);
     src.start();
     this.rollGain = gain;
   }
@@ -116,7 +146,7 @@ export class SoundEngine {
       bGain.gain.setValueAtTime(0.001, now);
       bGain.gain.linearRampToValueAtTime(0.085, now + 0.025);
       bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
-      bOsc.connect(bLp).connect(bGain).connect(this.ctx.destination);
+      bOsc.connect(bLp).connect(bGain).connect(this.bgmBus || this.ctx.destination);
       bOsc.start(now);
       bOsc.stop(now + 0.65);
 
@@ -130,7 +160,7 @@ export class SoundEngine {
           g.gain.setValueAtTime(0.001, now);
           g.gain.linearRampToValueAtTime(0.015, now + 0.04);
           g.gain.exponentialRampToValueAtTime(0.0008, now + 1.85);
-          osc.connect(g).connect(this.ctx.destination);
+          osc.connect(g).connect(this.bgmBus || this.ctx.destination);
           osc.start(now);
           osc.stop(now + 1.9);
         }
@@ -149,7 +179,7 @@ export class SoundEngine {
         hp.frequency.value = 6200;
         const ng = this.ctx.createGain();
         ng.gain.value = 0.012;
-        nSrc.connect(hp).connect(ng).connect(this.ctx.destination);
+        nSrc.connect(hp).connect(ng).connect(this.bgmBus || this.ctx.destination);
         nSrc.start(now);
       }
 
@@ -206,7 +236,7 @@ export class SoundEngine {
     g1.gain.setValueAtTime(gainVal, now);
     g1.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
-    noise.connect(filter).connect(g1).connect(ctx.destination);
+    noise.connect(filter).connect(g1).connect(this.sfxBus || ctx.destination);
     noise.start(now);
 
     // 木質球桿共振低頻
@@ -217,7 +247,7 @@ export class SoundEngine {
     const g2 = ctx.createGain();
     g2.gain.setValueAtTime(gainVal * 0.7, now);
     g2.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
-    osc.connect(g2).connect(ctx.destination);
+    osc.connect(g2).connect(this.sfxBus || ctx.destination);
     osc.start(now);
     osc.stop(now + 0.065);
   }
@@ -229,7 +259,7 @@ export class SoundEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const nowMs = performance.now();
-    if (nowMs - this.lastBallHitTs < 18) return;
+    if (nowMs - this.lastBallHitTs < 10) return; // 10ms 細緻連擊間隔，開球炸裂聲層次感爆棚！
     this.lastBallHitTs = nowMs;
 
     const now = ctx.currentTime;
@@ -248,7 +278,7 @@ export class SoundEngine {
       g.gain.setValueAtTime(vol * (i === 0 ? 0.65 : 0.35), now);
       g.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
 
-      osc.connect(g).connect(ctx.destination);
+      osc.connect(g).connect(this.sfxBus || ctx.destination);
       osc.start(now);
       osc.stop(now + 0.035);
     }
@@ -267,7 +297,7 @@ export class SoundEngine {
     hp.frequency.setValueAtTime(2200, now);
     const gn = ctx.createGain();
     gn.gain.setValueAtTime(vol * 0.55, now);
-    src.connect(hp).connect(gn).connect(ctx.destination);
+    src.connect(hp).connect(gn).connect(this.sfxBus || ctx.destination);
     src.start(now);
   }
 
@@ -294,37 +324,111 @@ export class SoundEngine {
     g.gain.setValueAtTime(vol, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
 
-    osc.connect(g).connect(ctx.destination);
+    osc.connect(g).connect(this.sfxBus || ctx.destination);
     osc.start(now);
     osc.stop(now + 0.095);
   }
 
   /**
-   * 球落袋滾入球軌的悶響與碰撞聲
+   * 依進球速度分層的擬真落袋聲學：
+   * - 輕推慢滾入袋：細膩棉網／皮革咕嚕落袋聲
+   * - 大力灌袋：清脆真皮後壁「啪！」重擊＋沉厚袋底回響
+   * - 若該袋網內已有先前的球：140ms 後補上真實「喀！」一聲進袋碰球聲！
    */
-  playPocketDrop() {
+  playPocketDrop(speed = 1.4, existingInPocket = 0) {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
+    const hard = Math.max(0, Math.min(1, (speed - 0.6) / 2.8));
 
-    const times = [0, 0.065, 0.145];
-    const freqs = [210, 140, 105];
-    const gains = [0.24, 0.18, 0.12];
+    // 1. 大力灌袋瞬間的真皮後壁「啪！」衝擊聲
+    if (hard > 0.22) {
+      const dur = 0.055;
+      const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) {
+        d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.011));
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'bandpass';
+      lp.frequency.setValueAtTime(620 + hard * 480, now);
+      lp.Q.setValueAtTime(1.1, now);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.18 + hard * 0.28, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      src.connect(lp).connect(g).connect(this.sfxBus || ctx.destination);
+      src.start(now);
+    }
+
+    // 2. 球體落入皮袋／球網的三段悶響滾動
+    const times = hard > 0.45 ? [0.02, 0.085, 0.16] : [0.0, 0.08, 0.175];
+    const freqs = hard > 0.45 ? [245, 162, 112] : [180, 128, 96];
+    const gains = hard > 0.45 ? [0.30, 0.21, 0.14] : [0.16, 0.13, 0.09];
 
     for (let i = 0; i < times.length; i++) {
       const t = now + times[i];
       const osc = ctx.createOscillator();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(freqs[i], t);
-      osc.frequency.exponentialRampToValueAtTime(freqs[i] * 0.55, t + 0.07);
+      osc.frequency.exponentialRampToValueAtTime(freqs[i] * 0.54, t + 0.075);
 
       const g = ctx.createGain();
       g.gain.setValueAtTime(gains[i], t);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.082);
 
-      osc.connect(g).connect(ctx.destination);
+      osc.connect(g).connect(this.sfxBus || ctx.destination);
       osc.start(t);
-      osc.stop(t + 0.08);
+      osc.stop(t + 0.085);
+    }
+
+    // 3. 若該袋裡已經躺著先前進的球，補上一聲清脆悶響的袋底「喀！」碰球聲！
+    if (existingInPocket > 0) {
+      const tClack = now + 0.155;
+      for (const freq of [2550 + Math.random() * 220, 4780]) {
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, tClack);
+        osc.frequency.exponentialRampToValueAtTime(freq * 0.85, tClack + 0.025);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.14 + hard * 0.12, tClack);
+        g.gain.exponentialRampToValueAtTime(0.001, tClack + 0.028);
+        osc.connect(g).connect(this.sfxBus || ctx.destination);
+        osc.start(tClack);
+        osc.stop(tClack + 0.032);
+      }
+    }
+  }
+
+  /**
+   * 真實巧克粉擦拭皮頭「沙、沙、沙」細膩摩擦聲
+   */
+  playChalkRub() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    for (const offset of [0.0, 0.19, 0.38]) {
+      const t = now + offset;
+      const dur = 0.13;
+      const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) {
+        const u = i / d.length;
+        const env = Math.sin(u * Math.PI);
+        d[i] = (Math.random() * 2 - 1) * env;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2900 + Math.random() * 450, t);
+      bp.Q.setValueAtTime(2.6, t);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.11, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      src.connect(bp).connect(g).connect(this.sfxBus || ctx.destination);
+      src.start(t);
     }
   }
 
@@ -344,7 +448,7 @@ export class SoundEngine {
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.14, t);
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
-      osc.connect(g).connect(ctx.destination);
+      osc.connect(g).connect(this.sfxBus || ctx.destination);
       osc.start(t);
       osc.stop(t + 0.36);
     });
@@ -367,7 +471,7 @@ export class SoundEngine {
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.12, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-    osc.connect(lp).connect(g).connect(ctx.destination);
+    osc.connect(lp).connect(g).connect(this.sfxBus || ctx.destination);
     osc.start(now);
     osc.stop(now + 0.25);
   }
@@ -400,7 +504,7 @@ export class SoundEngine {
         const g = ctx.createGain();
         g.gain.setValueAtTime(0.32, t);
         g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-        src.connect(bp).connect(g).connect(ctx.destination);
+        src.connect(bp).connect(g).connect(this.sfxBus || ctx.destination);
         src.start(t);
       }
       return;
@@ -417,7 +521,7 @@ export class SoundEngine {
         const g = ctx.createGain();
         g.gain.setValueAtTime(0.09, t);
         g.gain.exponentialRampToValueAtTime(0.001, t + 0.45);
-        osc.connect(g).connect(ctx.destination);
+        osc.connect(g).connect(this.sfxBus || ctx.destination);
         osc.start(t);
         osc.stop(t + 0.46);
       });
@@ -444,7 +548,7 @@ export class SoundEngine {
         const g = ctx.createGain();
         g.gain.setValueAtTime(0.09, t);
         g.gain.exponentialRampToValueAtTime(0.001, t + n.dur);
-        osc.connect(lp).connect(g).connect(ctx.destination);
+        osc.connect(lp).connect(g).connect(this.sfxBus || ctx.destination);
         osc.start(t);
         osc.stop(t + n.dur + 0.02);
       }
@@ -461,7 +565,7 @@ export class SoundEngine {
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.14, t);
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
-      osc.connect(g).connect(ctx.destination);
+      osc.connect(g).connect(this.sfxBus || ctx.destination);
       osc.start(t);
       osc.stop(t + 0.14);
     }

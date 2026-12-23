@@ -150,6 +150,7 @@ export class AvatarManager3D {
     parentGroup.add(this.group);
     this.avatars = new Map();
     this.suitTexCache = new Map();
+    this.faceTexCache = new Map();
   }
 
   syncMembers(members, modeId) {
@@ -266,6 +267,65 @@ export class AvatarManager3D {
   }
 
   /**
+   * 程序化手繪次世代紳士臉部皮膚層次貼圖（自然膚色暖光、細膩下顎與臉頰立體明暗、俐落眉型與唇線）
+   */
+  getFaceTexture(skinHex, hairHex = '#1a1512') {
+    const key = `${skinHex}::${hairHex}`;
+    if (this.faceTexCache.has(key)) return this.faceTexCache.get(key);
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    const ctx = c.getContext('2d');
+
+    ctx.fillStyle = skinHex;
+    ctx.fillRect(0, 0, 512, 512);
+
+    // 溫和自然膚質暖光（零深黑邊緣線，讓頭顱、下顎與脖頸 100% 無縫融合！）
+    const glow = ctx.createRadialGradient(256, 238, 22, 256, 256, 240);
+    glow.addColorStop(0, 'rgba(255, 228, 204, 0.14)');
+    glow.addColorStop(0.65, 'rgba(220, 155, 120, 0.02)');
+    glow.addColorStop(1, 'rgba(60, 32, 22, 0.06)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, 512, 512);
+
+    // 臉頰微紅血色與眼眶／下顎柔和立體陰影
+    ctx.fillStyle = 'rgba(185, 82, 68, 0.09)';
+    ctx.beginPath();
+    ctx.ellipse(196, 286, 36, 22, 0, 0, Math.PI * 2);
+    ctx.ellipse(316, 286, 36, 22, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 濃密俐落紳士眉型（對應 SphereGeometry 前向 +X 的 u=0.5 區域）
+    ctx.strokeStyle = hairHex;
+    ctx.lineWidth = 7;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(204, 212); ctx.quadraticCurveTo(226, 202, 244, 212);
+    ctx.moveTo(268, 212); ctx.quadraticCurveTo(286, 202, 308, 212);
+    ctx.stroke();
+
+    // 自然微閉沉穩紳士唇線
+    ctx.strokeStyle = 'rgba(115, 56, 48, 0.55)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(234, 336);
+    ctx.quadraticCurveTo(256, 342, 278, 336);
+    ctx.stroke();
+
+    // 下巴極淡紳士青色鬍影（成熟酒館氣場）
+    const stubble = ctx.createRadialGradient(256, 360, 10, 256, 355, 76);
+    stubble.addColorStop(0, 'rgba(24, 20, 18, 0.24)');
+    stubble.addColorStop(1, 'rgba(24, 20, 18, 0)');
+    ctx.fillStyle = stubble;
+    ctx.fillRect(170, 290, 172, 130);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    this.faceTexCache.set(key, tex);
+    return tex;
+  }
+
+  /**
    * 建造《九球輪盤賭》暗黑奢華酒館紳士 3D 模型（禮帽、墨鏡、全套炭黑西裝、專屬絲帶配色、無縫彎曲衣袖與西褲）
    */
   createNoirCharacterRig(member) {
@@ -308,10 +368,30 @@ export class AvatarManager3D {
       clearcoat: 1.0,
       clearcoatRoughness: 0.05
     });
-    const skinMat = new THREE.MeshStandardMaterial({ color: skinTones[idx % 4], roughness: 0.58 });
-    const beardMat = new THREE.MeshStandardMaterial({ color: '#1b1614', roughness: 0.85 });
-    const shoeMat = new THREE.MeshStandardMaterial({ color: '#121215', roughness: 0.24, metalness: 0.16 });
-    const brassMat = new THREE.MeshStandardMaterial({ color: '#cfa352', metalness: 0.85, roughness: 0.22 });
+    const skinHex = skinTones[idx % 4];
+    const hairHex = palette.hair || '#1a1512';
+    const skinMat = new THREE.MeshStandardMaterial({ color: skinHex, roughness: 0.54, metalness: 0.02 });
+    const faceMat = new THREE.MeshStandardMaterial({
+      map: this.getFaceTexture(skinHex, hairHex),
+      roughness: 0.52,
+      metalness: 0.02
+    });
+    const hairMat = new THREE.MeshStandardMaterial({ color: hairHex, roughness: 0.78, metalness: 0.05 });
+    const beardMat = new THREE.MeshStandardMaterial({ color: hairHex, roughness: 0.84 });
+    const waistcoatMat = new THREE.MeshStandardMaterial({
+      color: '#17191f',
+      roughness: 0.48,
+      metalness: 0.14
+    });
+    const shoeMat = new THREE.MeshPhysicalMaterial({
+      color: '#111114',
+      roughness: 0.20,
+      metalness: 0.14,
+      clearcoat: 0.65
+    });
+    const soleMat = new THREE.MeshStandardMaterial({ color: '#2b1b13', roughness: 0.75 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: '#d6a94e', metalness: 0.88, roughness: 0.20 });
+    const gunmetalMat = new THREE.MeshStandardMaterial({ color: '#2b3038', metalness: 0.85, roughness: 0.24 });
 
     // ---------- 1. 無縫修身骨盆與西裝下擺 ----------
     const pelvis = new THREE.Mesh(new THREE.SphereGeometry(0.148, 22, 16), pantsMat);
@@ -355,48 +435,80 @@ export class AvatarManager3D {
     shoulderBridge.castShadow = true;
     upperBody.add(shoulderBridge);
 
-    // 胸前白襯衫開口（內收貼齊劍領內側，零凸出）、立領與深色細領帶
-    const shirtChest = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.022, 0.22, 16), shirtMat);
+    // 胸前薩維爾街三件式剪裁：內搭三扣絲絨背心（內收貼合西裝 V 領，零凸出！）＋白襯衫翼領＋溫莎結領帶配金色領帶夾！
+    const waistcoat = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.082, 0.24, 18), waistcoatMat);
+    waistcoat.scale.set(0.42, 1, 1.02);
+    waistcoat.position.set(0.078, 0.275, 0);
+    upperBody.add(waistcoat);
+
+    for (let i = 0; i < 3; i++) {
+      const vBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.0055, 0.0055, 0.005, 10), brassMat);
+      vBtn.rotation.z = Math.PI / 2;
+      vBtn.position.set(0.114, 0.30 - i * 0.045, 0);
+      upperBody.add(vBtn);
+    }
+
+    const shirtChest = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.022, 0.20, 16), shirtMat);
     shirtChest.scale.set(0.32, 1, 0.96);
-    shirtChest.position.set(0.092, 0.378, 0);
+    shirtChest.position.set(0.095, 0.395, 0);
     upperBody.add(shirtChest);
 
-    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.072, 0.065, 18), shirtMat);
-    collar.position.set(0.006, 0.505, 0);
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.063, 0.072, 0.068, 18), shirtMat);
+    collar.position.set(0.006, 0.506, 0);
     upperBody.add(collar);
 
-    // 經典修長紳士細領帶（帶領帶結與垂片）
+    // 雙翼立領尖角（Wing Collar Points）
+    for (const s of [-1, 1]) {
+      const cTip = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.032, 0.022), shirtMat);
+      cTip.position.set(0.066, 0.486, s * 0.032);
+      cTip.rotation.y = -s * 0.42;
+      cTip.rotation.x = s * 0.22;
+      upperBody.add(cTip);
+    }
+
+    // 溫莎結修長絲綢領帶 ＋ 拋光金色領帶夾（Gold Tie Bar）
     const tieKnot = new THREE.Mesh(new THREE.OctahedronGeometry(0.022, 0), accentSilkMat);
-    tieKnot.scale.set(0.7, 1.0, 1.1);
-    tieKnot.position.set(0.118, 0.455, 0);
+    tieKnot.scale.set(0.7, 1.0, 1.12);
+    tieKnot.position.set(0.118, 0.456, 0);
     upperBody.add(tieKnot);
 
-    const tieBlade = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.19, 0.030), accentSilkMat);
-    tieBlade.position.set(0.123, 0.355, 0);
+    const tieBlade = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.19, 0.031), accentSilkMat);
+    tieBlade.position.set(0.123, 0.356, 0);
     tieBlade.rotation.z = 0.06;
     upperBody.add(tieBlade);
 
-    // 左右立體鍛面劍領西裝翻領（Peaked Lapels）
+    const tieBar = new THREE.Mesh(new THREE.BoxGeometry(0.007, 0.006, 0.036), brassMat);
+    tieBar.position.set(0.130, 0.378, 0);
+    upperBody.add(tieBar);
+
+    // 左右立體鍛面劍領西裝翻領（Peaked Lapels）＋ 左領金色襟花別針
     for (const s of [-1, 1]) {
-      const lapel = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.27, 0.056), lapelMat);
-      lapel.position.set(0.106, 0.36, s * 0.062);
+      const lapel = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.28, 0.058), lapelMat);
+      lapel.position.set(0.106, 0.362, s * 0.064);
       lapel.rotation.x = s * 0.26;
       lapel.rotation.y = -s * 0.28;
       lapel.rotation.z = 0.06;
       upperBody.add(lapel);
     }
+    const lapelPin = new THREE.Mesh(new THREE.SphereGeometry(0.0075, 10, 8), brassMat);
+    lapelPin.position.set(0.118, 0.415, -0.072);
+    upperBody.add(lapelPin);
 
-    // 兩顆質感暗金西裝扣＋胸口絲巾
+    // 兩顆質感暗金西裝扣＋折疊雙尖絲綢口袋巾＋腰間皮革皮帶與金扣
     for (let i = 0; i < 2; i++) {
-      const btn = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.006, 12), brassMat);
+      const btn = new THREE.Mesh(new THREE.CylinderGeometry(0.0095, 0.0095, 0.006, 12), brassMat);
       btn.rotation.z = Math.PI / 2;
-      btn.position.set(0.116 - i * 0.006, 0.20 - i * 0.075, 0);
+      btn.position.set(0.116 - i * 0.006, 0.19 - i * 0.072, 0);
       upperBody.add(btn);
     }
-    const hankie = new THREE.Mesh(new THREE.BoxGeometry(0.010, 0.022, 0.044), accentSilkMat);
-    hankie.position.set(0.110, 0.33, -0.095);
-    hankie.rotation.x = 0.12;
+    const hankie = new THREE.Mesh(new THREE.BoxGeometry(0.010, 0.025, 0.044), accentSilkMat);
+    hankie.position.set(0.112, 0.334, -0.096);
+    hankie.rotation.x = 0.14;
     upperBody.add(hankie);
+
+    const beltBuckle = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.030, 0.046), brassMat);
+    beltBuckle.position.set(0.104, 0.032, 0);
+    upperBody.add(beltBuckle);
 
     // 肩關節世界座標錨點（深嵌於西裝肩墊內，俯身出桿也 100% 無縫銜接！）
     const leftShoulderAnchor = new THREE.Object3D();
@@ -405,70 +517,107 @@ export class AvatarManager3D {
     rightShoulderAnchor.position.set(-0.006, 0.432, 0.178);
     upperBody.add(leftShoulderAnchor, rightShoulderAnchor);
 
-    // ---------- 3. 暗黑酒館紳士頭像（雕塑臉型＋復古禮帽＋黑亮墨鏡＋微鬍渣） ----------
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.050, 0.058, 0.10, 16), skinMat);
+    // ---------- 3. 次世代雕塑酒館紳士頭像（手繪膚質貼圖＋立體下顎／鼻樑／雙層耳廓＋帽下髮際鬢角＋精品金框墨鏡！） ----------
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.049, 0.058, 0.105, 18), skinMat);
     neck.position.set(0.004, 0.54, 0);
     upperBody.add(neck);
 
     const headPivot = new THREE.Group();
-    headPivot.position.set(0.010, 0.665, 0);
+    headPivot.position.set(0.010, 0.668, 0);
     upperBody.add(headPivot);
 
-    // 雕塑俐落臉龐（較立體的下顎線比例）
-    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.108, 28, 22), skinMat);
+    // 雕塑立體頭顱（Three.js SphereGeometry 的 u=0.5 位於 phi=PI 即 +X 正前方，rotation.y=0 精準對齊正面五官！）
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.106, 32, 24), faceMat);
     skull.scale.set(0.98, 1.08, 0.88);
     skull.position.set(0, 0.012, 0);
     skull.castShadow = true;
     headPivot.add(skull);
 
-    // 立體下巴與側腮線條（擺脫圓球感！）
-    const jaw = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.058, 0.095, 20), skinMat);
-    jaw.scale.set(1.04, 1.0, 0.84);
-    jaw.position.set(0.014, -0.058, 0);
+    // 銳利修長下顎與下巴輪廓（徹底消除圓球娃娃臉！）
+    const jaw = new THREE.Mesh(new THREE.CylinderGeometry(0.086, 0.052, 0.098, 22), skinMat);
+    jaw.scale.set(1.04, 1.0, 0.82);
+    jaw.position.set(0.016, -0.056, 0);
     jaw.castShadow = true;
     headPivot.add(jaw);
 
-    // 俐落鼻樑
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.044, 10), skinMat);
-    nose.rotation.z = -Math.PI * 0.42;
-    nose.position.set(0.112, -0.010, 0);
-    headPivot.add(nose);
+    const chin = new THREE.Mesh(new THREE.SphereGeometry(0.042, 16, 12), skinMat);
+    chin.scale.set(1.02, 0.78, 0.92);
+    chin.position.set(0.042, -0.096, 0);
+    headPivot.add(chin);
 
-    // 雙耳
+    // 雕塑英挺鼻樑＋鼻翼（比尖圓錐更真實自然）
+    const noseBridge = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.044, 0.018), skinMat);
+    noseBridge.position.set(0.100, -0.008, 0);
+    noseBridge.rotation.z = 0.24;
+    const noseTip = new THREE.Mesh(new THREE.SphereGeometry(0.0125, 12, 10), skinMat);
+    noseTip.scale.set(1.05, 0.85, 1.15);
+    noseTip.position.set(0.110, -0.026, 0);
+    headPivot.add(noseBridge, noseTip);
+
+    // 100% 左右對稱修剪整齊的紳士後腦髮際與兩側鬢角（phi=0 精準朝向 -X 正後腦，完美覆蓋雙耳後方與後頸！）
+    const hairBack = new THREE.Mesh(
+      new THREE.SphereGeometry(0.109, 24, 18, -Math.PI * 0.58, Math.PI * 1.16, 0.16, Math.PI * 0.66),
+      hairMat
+    );
+    hairBack.scale.set(0.99, 1.05, 0.90);
+    hairBack.position.set(-0.005, 0.010, 0);
+    headPivot.add(hairBack);
+
     for (const s of [-1, 1]) {
-      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.020, 10, 8), skinMat);
-      ear.scale.set(0.55, 1.15, 0.48);
-      ear.position.set(-0.008, -0.006, s * 0.095);
-      headPivot.add(ear);
+      const sideburn = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.058, 0.010), hairMat);
+      sideburn.position.set(0.020, 0.008, s * 0.090);
+      headPivot.add(sideburn);
+
+      // 雙層立體耳廓（外耳輪＋內凹耳甲）
+      const earOuter = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 10), skinMat);
+      earOuter.scale.set(0.54, 1.18, 0.42);
+      earOuter.position.set(-0.010, -0.006, s * 0.093);
+      const earInner = new THREE.Mesh(new THREE.SphereGeometry(0.012, 8, 8), new THREE.MeshStandardMaterial({ color: '#9e7054', roughness: 0.7 }));
+      earInner.scale.set(0.5, 1.0, 0.35);
+      earInner.position.set(-0.006, -0.006, s * 0.098);
+      headPivot.add(earOuter, earInner);
     }
 
-    // 紳士微鬍鬚／唇線（致敬《九球輪盤賭》成熟神秘氣質）
-    const mustache = new THREE.Mesh(new THREE.CapsuleGeometry(0.0075, 0.036, 6, 8), beardMat);
+    // 精修暗黑酒館紳士八字微鬚＋下巴線條
+    const mustache = new THREE.Mesh(new THREE.CapsuleGeometry(0.0068, 0.038, 6, 10), beardMat);
     mustache.rotation.x = Math.PI / 2;
     mustache.position.set(0.096, -0.048, 0);
     headPivot.add(mustache);
 
-    const goatee = new THREE.Mesh(new THREE.SphereGeometry(0.026, 12, 8), beardMat);
-    goatee.scale.set(0.65, 0.72, 1.05);
-    goatee.position.set(0.072, -0.092, 0);
+    const goatee = new THREE.Mesh(new THREE.SphereGeometry(0.024, 12, 8), beardMat);
+    goatee.scale.set(0.62, 0.70, 1.02);
+    goatee.position.set(0.072, -0.094, 0);
     headPivot.add(goatee);
 
-    // 質感黑鏡面墨鏡（鏡片＋鼻橋＋鏡腿）
+    // 精品雙橋金屬邊框墨鏡（暗色清漆鏡片＋拉絲金屬框邊＋雙鼻橋＋細長鏡腳精準掛過雙耳！）
     const sunglassesGroup = new THREE.Group();
-    sunglassesGroup.position.set(0.098, 0.012, 0);
+    sunglassesGroup.position.set(0.098, 0.014, 0);
     for (const s of [-1, 1]) {
-      const lens = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.036, 0.048), glassesMat);
-      lens.position.set(0.004, 0, s * 0.038);
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.041, 0.053), gunmetalMat);
+      frame.position.set(0.002, 0, s * 0.039);
+      frame.rotation.y = -s * 0.16;
+      sunglassesGroup.add(frame);
+
+      const lens = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.035, 0.046), glassesMat);
+      lens.position.set(0.004, 0, s * 0.039);
       lens.rotation.y = -s * 0.16;
       sunglassesGroup.add(lens);
 
-      const temple = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.007, 0.006), glassesMat);
-      temple.position.set(-0.048, 0.006, s * 0.068);
+      // 細長金屬鏡腳（延伸向後至耳上並下折掛耳！）
+      const temple = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.0055, 0.005), brassMat);
+      temple.position.set(-0.050, 0.008, s * 0.068);
       sunglassesGroup.add(temple);
+
+      const earHook = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.022, 0.005), gunmetalMat);
+      earHook.position.set(-0.108, -0.004, s * 0.068);
+      earHook.rotation.z = 0.42;
+      sunglassesGroup.add(earHook);
     }
-    const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.008, 0.032), brassMat);
-    bridge.position.set(0.010, 0.008, 0);
-    sunglassesGroup.add(bridge);
+    const bridgeTop = new THREE.Mesh(new THREE.BoxGeometry(0.009, 0.005, 0.042), brassMat);
+    bridgeTop.position.set(0.010, 0.015, 0);
+    const bridgeMid = new THREE.Mesh(new THREE.BoxGeometry(0.010, 0.006, 0.028), brassMat);
+    bridgeMid.position.set(0.010, 0.004, 0);
+    sunglassesGroup.add(bridgeTop, bridgeMid);
     headPivot.add(sunglassesGroup);
 
     // 三款高級紳士帽型（經典禮帽 Fedora / 英倫高筒帽 Top Hat / 復古鴨舌帽 Flat Cap）
@@ -573,27 +722,34 @@ export class AvatarManager3D {
     const leftArmTube = new DynamicLimbMesh(suitMat, sleeveRadii, 12, 12);
     const rightArmTube = new DynamicLimbMesh(suitMat, sleeveRadii, 12, 12);
 
-    const makeHandUnit = () => {
+    const makeHandUnit = (isRight = false) => {
       const unit = new THREE.Group();
-      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.035, 0.028, 12), shirtMat);
-      cuff.position.y = -0.008;
+      // 法式白襯衫袖口 ＋ 閃耀金色袖扣（French Cuff + Gold Cufflink！）
+      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.036, 0.032, 14), shirtMat);
+      cuff.position.y = -0.010;
       unit.add(cuff);
 
-      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.062, 0.026), skinMat);
+      const cufflink = new THREE.Mesh(new THREE.CylinderGeometry(0.0065, 0.0065, 0.008, 10), brassMat);
+      cufflink.rotation.x = Math.PI / 2;
+      cufflink.position.set(0, -0.010, isRight ? 0.036 : -0.036);
+      unit.add(cufflink);
+
+      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.060, 0.024), skinMat);
       palm.position.y = 0.032;
       palm.castShadow = true;
       unit.add(palm);
 
-      // 4 根自然微彎手指＋大拇指
+      // 4 根自然微彎手指（中指略長、小指略短的真實手部比例！）＋大拇指
+      const fLens = [0.025, 0.031, 0.029, 0.022];
       for (let f = 0; f < 4; f++) {
-        const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.0065, 0.028, 4, 6), skinMat);
-        finger.position.set(-0.018 + f * 0.012, 0.072, 0.008);
-        finger.rotation.x = 0.42;
+        const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.0062, fLens[f], 4, 8), skinMat);
+        finger.position.set(-0.017 + f * 0.0115, 0.068 + fLens[f] * 0.18, 0.008);
+        finger.rotation.x = 0.44;
         unit.add(finger);
       }
-      const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.0075, 0.022, 4, 6), skinMat);
-      thumb.position.set(0.028, 0.042, 0.012);
-      thumb.rotation.z = -0.55;
+      const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.0072, 0.022, 4, 8), skinMat);
+      thumb.position.set(isRight ? -0.027 : 0.027, 0.042, 0.012);
+      thumb.rotation.z = isRight ? 0.55 : -0.55;
       unit.add(thumb);
 
       worldLimbsGroup.add(unit);
@@ -601,10 +757,35 @@ export class AvatarManager3D {
     };
 
     worldLimbsGroup.add(leftArmTube.mesh, rightArmTube.mesh);
-    const leftHandUnit = makeHandUnit();
-    const rightHandUnit = makeHandUnit();
+    const leftHandUnit = makeHandUnit(false);
+    const rightHandUnit = makeHandUnit(true);
 
-    // ---------- 5. 連續無縫動態變形雙腿（一體成型剪裁西裝長褲＋亮面紳士皮鞋） ----------
+    // 擦巧克專用 3D 藍巧克塊（平時隱藏，按 X 擦巧克時出現在右手裡畫圈擦皮頭！）
+    const chalkRubCube = new THREE.Mesh(
+      new THREE.BoxGeometry(0.026, 0.026, 0.026),
+      new THREE.MeshStandardMaterial({ color: '#1d76d2', roughness: 0.88 })
+    );
+    chalkRubCube.position.set(0, 0.072, 0.018);
+    chalkRubCube.visible = false;
+    rightHandUnit.add(chalkRubCube);
+
+    // 擦巧克時左手豎起的專屬球桿模型（平時隱藏）
+    const chalkCueMesh = new THREE.Group();
+    const cShaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.006, 0.011, 1.12, 12),
+      new THREE.MeshStandardMaterial({ color: '#e2c598', roughness: 0.25 })
+    );
+    cShaft.position.y = -0.42;
+    const cTip = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.006, 0.006, 0.014, 10),
+      new THREE.MeshStandardMaterial({ color: '#2b73bd', roughness: 0.85 })
+    );
+    cTip.position.y = 0.145;
+    chalkCueMesh.add(cShaft, cTip);
+    chalkCueMesh.visible = false;
+    leftHandUnit.add(chalkCueMesh);
+
+    // ---------- 5. 連續無縫動態變形雙腿（一體成型剪裁西裝長褲＋手工牛津雕花紳士皮鞋） ----------
     const pantRadii = [0.088, 0.082, 0.076, 0.071, 0.066, 0.062, 0.059, 0.057, 0.055, 0.053, 0.050, 0.048, 0.046];
     const leftLegTube = new DynamicLimbMesh(pantsMat, pantRadii, 12, 12);
     const rightLegTube = new DynamicLimbMesh(pantsMat, pantRadii, 12, 12);
@@ -612,12 +793,18 @@ export class AvatarManager3D {
 
     const makeShoeUnit = () => {
       const g = new THREE.Group();
-      const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.135, 8, 12), shoeMat);
-      body.rotation.z = Math.PI / 2;
-      body.scale.set(0.72, 1, 1.02);
-      body.position.set(0.045, 0.032, 0);
-      body.castShadow = true;
-      g.add(body);
+      // 雕刻鞋底沿條（Leather Sole Welt）＋實心牛津鞋跟（Stacked Heel）
+      const sole = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.012, 0.092), soleMat);
+      sole.position.set(0.052, 0.008, 0);
+      const heel = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.024, 0.086), soleMat);
+      heel.position.set(-0.032, 0.014, 0);
+      // 修長亮面牛津皮鞋鞋身＋硬挺拋光鞋頭
+      const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.040, 0.132, 8, 14), shoeMat);
+      upper.rotation.z = Math.PI / 2;
+      upper.scale.set(0.68, 1.02, 0.98);
+      upper.position.set(0.052, 0.034, 0);
+      upper.castShadow = true;
+      g.add(sole, heel, upper);
       worldLimbsGroup.add(g);
       return g;
     };
@@ -665,6 +852,9 @@ export class AvatarManager3D {
       leftShoe,
       rightShoe,
       restGroup,
+      chalkRubCube,
+      chalkCueMesh,
+      chalkRubTimer: 0,
       nameplate,
       nameplateTex: null,
       tauntBubble,
@@ -738,6 +928,7 @@ export class AvatarManager3D {
   triggerTaunt(memberId, tauntId = 'beckon', label = '😏 就這？來啊！') {
     const entry = this.avatars.get(memberId);
     if (!entry) return;
+    entry.chalkRubTimer = 0;
     entry.taunt = {
       id: tauntId,
       timer: 2.55,
@@ -745,6 +936,15 @@ export class AvatarManager3D {
     };
     this.updateTauntBubble(entry, label);
     entry.tauntBubble.visible = true;
+  }
+
+  /**
+   * 觸發指定玩家的 1.45 秒真實「擦巧克」3D 動作（左手立桿、右手拿藍色巧克繞皮頭畫圈擦拭！）
+   */
+  triggerChalkRub(memberId) {
+    const entry = this.avatars.get(memberId);
+    if (!entry) return;
+    entry.chalkRubTimer = 1.45;
   }
 
   updateTauntBubble(entry, label) {
@@ -943,7 +1143,7 @@ export class AvatarManager3D {
         entry.id === shooterId &&
         ((phase === 'aiming' && cueBall && !cueBall.pocketed && !(isViewer && shooterInWalkMode)) || isFollowingThrough);
 
-      // 推進嘲諷計時器（正在蓄力或出桿瞬間會立即中斷嘲諷切回擊球姿勢，絕不卡手！）
+      // 推進嘲諷與擦巧克計時器（正在蓄力或出桿瞬間會立即中斷切回擊球姿勢，絕不卡手！）
       if (entry.taunt?.timer > 0) {
         if (isShootingNow && (cueAnchor?.isStriking || (cueAnchor?.power || 0) > 0.03)) {
           entry.taunt.timer = 0;
@@ -951,10 +1151,22 @@ export class AvatarManager3D {
           entry.taunt.timer = Math.max(0, entry.taunt.timer - dt);
         }
       }
+      if (entry.chalkRubTimer > 0) {
+        if (isShootingNow && (cueAnchor?.isStriking || (cueAnchor?.power || 0) > 0.03)) {
+          entry.chalkRubTimer = 0;
+        } else {
+          entry.chalkRubTimer = Math.max(0, entry.chalkRubTimer - dt);
+        }
+      }
       const isTaunting = (entry.taunt?.timer || 0) > 0;
+      const isChalking = !isTaunting && (entry.chalkRubTimer || 0) > 0;
+      const chalkU = isChalking ? 1 - (entry.chalkRubTimer / 1.45) : 0;
       const tauntU = isTaunting ? 1 - (entry.taunt.timer / entry.taunt.duration) : 0;
       const tauntEnv = isTaunting ? Math.min(1, tauntU * 5.2, (1 - tauntU) * 4.6) : 0;
       const tauntId = isTaunting ? entry.taunt.id : null;
+
+      if (entry.chalkRubCube) entry.chalkRubCube.visible = isChalking;
+      if (entry.chalkCueMesh) entry.chalkCueMesh.visible = isChalking;
 
       // 自己的 3D 角色做嘲諷特寫預覽時強制顯示，讓自己也能清楚看到帥氣嘲諷動作！
       const isTauntPreviewSelf = ctx.tauntPreviewId === entry.id && isTaunting;
@@ -980,10 +1192,10 @@ export class AvatarManager3D {
 
       const badge = isTaunting
         ? '嘲諷中'
-        : (isShootingNow ? '擊球中' : (entry.role === 'spectator' ? '觀戰' : ''));
+        : (isChalking ? '擦巧克中' : (isShootingNow ? '擊球中' : (entry.role === 'spectator' ? '觀戰' : '')));
       this.updateNameplate(entry, entry.name, badge);
 
-      const effectiveShooting = isShootingNow && !isTaunting;
+      const effectiveShooting = isShootingNow && !isTaunting && !isChalking;
 
       let goalX = entry.targetX;
       let goalZ = entry.targetZ;
@@ -1004,13 +1216,13 @@ export class AvatarManager3D {
         }
         goalPitch = -0.26;
         goalLean = 0.78;
-      } else if (isTaunting && isShootingNow && cueBall) {
-        // 輪到自己但按下嘲諷時，優雅起身面朝球桌做出完整嘲諷動作！
+      } else if ((isTaunting || isChalking) && isShootingNow && cueBall) {
+        // 輪到自己但按下嘲諷或擦巧克時，優雅起身面朝球桌做出完整動作！
         const stance = this.computeShooterStance(cueBall.x, cueBall.z, shooterAimAngle, modeId);
         goalX = stance.x;
         goalZ = stance.z;
         goalYaw = stance.yaw;
-        goalPitch = -0.06;
+        goalPitch = isChalking ? -0.24 : -0.06;
         goalLean = 0;
       } else {
         if ((local2pMode || entry.isAI) && entry.id !== shooterId && cueBall) {
@@ -1071,13 +1283,38 @@ export class AvatarManager3D {
       entry.root.position.set(entry.currentX, walkBob + stanceDrop, entry.currentZ);
       entry.root.rotation.y = -entry.currentYaw;
 
-      // 上半身優雅前傾、側身架桿或嘲諷動態（含禮帽微壓動作！）
+      // 上半身優雅前傾、側身架桿、追球神態或嘲諷／擦巧克動態（含禮帽微壓動作！）
       const idleBreath = Math.sin(now * 0.0022 + entry.walkCycle * 0.1) * 0.01;
       let torsoLeanZ = -(goalLean + idleBreath);
       let torsoYawY = effectiveShooting ? -0.26 : 0;
       let headPitchZ = entry.currentPitch + (effectiveShooting ? 0.66 : goalLean * 0.56);
       let headYawY = effectiveShooting ? 0.24 : 0;
       let hatTiltZ = 0;
+
+      // 活生生的即時追球視線：當球正在檯面上滾動（simulating）時，旁觀與剛出完桿的紳士會自然轉頭追看球路！
+      if (phase === 'simulating' && !isTaunting && !isChalking && !effectiveShooting && ctx.balls?.length) {
+        let focusBall = cueBall && !cueBall.pocketed ? cueBall : null;
+        let maxSpd = 0.05;
+        for (const b of ctx.balls) {
+          if (b.pocketed) continue;
+          const spd = Math.hypot(b.vx || 0, b.vz || 0);
+          if (spd > maxSpd) { maxSpd = spd; focusBall = b; }
+        }
+        if (focusBall) {
+          const toBallYaw = Math.atan2(focusBall.z - entry.currentZ, focusBall.x - entry.currentX);
+          let relYaw = ((toBallYaw - entry.currentYaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+          if (relYaw < -Math.PI) relYaw += Math.PI * 2;
+          headYawY = Math.max(-0.68, Math.min(0.68, -relYaw));
+          const distBall = Math.hypot(focusBall.x - entry.currentX, focusBall.z - entry.currentZ);
+          headPitchZ = Math.max(-0.55, Math.min(-0.12, -Math.atan2(0.75, Math.max(0.6, distBall))));
+        }
+      }
+
+      if (isChalking) {
+        torsoLeanZ = -0.05;
+        headPitchZ = -0.34;
+        headYawY = Math.sin(chalkU * Math.PI * 6) * 0.04;
+      }
 
       if (isTaunting) {
         if (tauntId === 'beckon') {
@@ -1306,6 +1543,30 @@ export class AvatarManager3D {
         entry.leftArmTube.updateCurve(lShoulder, lArmPts.mid, lArmPts.end);
         entry.rightArmTube.updateCurve(rShoulder, rArmPts.mid, rArmPts.end);
 
+        this.orientHand(entry.leftHandUnit, lArmPts.mid, lArmPts.end);
+        this.orientHand(entry.rightHandUnit, rArmPts.mid, rArmPts.end);
+      } else if (isChalking) {
+        if (entry.restGroup) entry.restGroup.visible = false;
+        // 真實擦巧克動作：左手穩穩豎起球桿在胸前，右手拿藍色巧克塊繞著皮頭順暢畫圈擦拭 3 圈！
+        const rubAng = chalkU * Math.PI * 6;
+        const tipCenterX = (lShoulder.x + rShoulder.x) * 0.5 + fwdX * 0.34 - rightX * 0.04;
+        const tipCenterZ = (lShoulder.z + rShoulder.z) * 0.5 + fwdZ * 0.34 - rightZ * 0.04;
+        const tipCenterY = (lShoulder.y + rShoulder.y) * 0.5 - 0.14;
+
+        const lHand = new THREE.Vector3(tipCenterX, tipCenterY - 0.12, tipCenterZ);
+        const rHand = new THREE.Vector3(
+          tipCenterX + rightX * (Math.cos(rubAng) * 0.042) + fwdX * (Math.sin(rubAng) * 0.032),
+          tipCenterY + 0.04 + Math.abs(Math.sin(rubAng)) * 0.018,
+          tipCenterZ + rightZ * (Math.cos(rubAng) * 0.042) + fwdZ * (Math.sin(rubAng) * 0.032)
+        );
+        const lPole = new THREE.Vector3(-rightX * 0.85, -0.55, -rightZ * 0.85);
+        const rPole = new THREE.Vector3(rightX * 0.85, -0.35, rightZ * 0.85);
+
+        const lArmPts = this.solveTwoBonePoints(lShoulder, lHand, lPole, 0.34, 0.33);
+        const rArmPts = this.solveTwoBonePoints(rShoulder, rHand, rPole, 0.34, 0.33);
+
+        entry.leftArmTube.updateCurve(lShoulder, lArmPts.mid, lArmPts.end);
+        entry.rightArmTube.updateCurve(rShoulder, rArmPts.mid, rArmPts.end);
         this.orientHand(entry.leftHandUnit, lArmPts.mid, lArmPts.end);
         this.orientHand(entry.rightHandUnit, rArmPts.mid, rArmPts.end);
       } else {

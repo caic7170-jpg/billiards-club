@@ -30,6 +30,7 @@ export function createServer({ port = Number(process.env.PORT) || 3000 } = {}) {
     }
   };
   app.use('/shared', express.static(path.join(ROOT_DIR, 'shared'), noCacheStatic));
+  app.use('/vendor/three/jsm', express.static(path.join(ROOT_DIR, 'node_modules/three/examples/jsm')));
   app.use('/vendor/three', express.static(path.join(ROOT_DIR, 'node_modules/three/build')));
   app.use(express.static(path.join(ROOT_DIR, 'public'), noCacheStatic));
 
@@ -106,6 +107,20 @@ export function createServer({ port = Number(process.env.PORT) || 3000 } = {}) {
     socket.on('snooker_foul_choice', (action, cb) => {
       const res = roomManager.handleSnookerFoulChoice(socket, action);
       if (typeof cb === 'function') cb(res);
+    });
+
+    socket.on('nineball_push_declare', (cb) => {
+      const res = roomManager.declareNineBallPush(socket);
+      if (typeof cb === 'function') cb(res);
+    });
+
+    socket.on('nineball_push_choice', (action, cb) => {
+      const res = roomManager.handleNineBallPushChoice(socket, action);
+      if (typeof cb === 'function') cb(res);
+    });
+
+    socket.on('chalk_rub', () => {
+      roomManager.triggerChalkRub(socket);
     });
 
     socket.on('request_replay', (cb) => {
