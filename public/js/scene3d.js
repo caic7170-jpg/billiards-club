@@ -2168,21 +2168,48 @@ export class BilliardsScene3D {
           return d < best.d ? { d, p } : best;
         }, { d: Infinity, p: geom.pockets[0] }).p;
         const holeR = (pk.type === 'corner' ? geom.table.cornerCaptureR : geom.table.sideCaptureR) * 0.94;
-        const dxToP = pk.x - entry.mesh.position.x;
-        const dzToP = pk.z - entry.mesh.position.z;
+        const maxStartR = holeR + R * 0.85;
+        let sx = entry.mesh.position.x;
+        let sz = entry.mesh.position.z;
+        const initDx = sx - pk.x;
+        const initDz = sz - pk.z;
+        const initDist = Math.hypot(initDx, initDz);
+        if (initDist > maxStartR) {
+          sx = pk.x + (initDx / initDist) * maxStartR;
+          sz = pk.z + (initDz / initDist) * maxStartR;
+          entry.mesh.position.x = sx;
+          entry.mesh.position.z = sz;
+        }
+
+        const dxToP = pk.x - sx;
+        const dzToP = pk.z - sz;
         const distToP = Math.hypot(dxToP, dzToP) || 0.001;
+        const toPx = dxToP / distToP;
+        const toPz = dzToP / distToP;
+
+        // 限制進洞初速上限並引導對準袋心，高速強力進球也絕不會飛出袋口外！
         const inSpd = Math.hypot(prevVx, prevVz);
-        // 確保輕球也有基本滾入速度，高速球保留真實撞袋壁動感
-        const launchVx = inSpd > 0.25 ? prevVx : (dxToP / distToP) * 0.55;
-        const launchVz = inSpd > 0.25 ? prevVz : (dzToP / distToP) * 0.55;
+        const clampedSpd = Math.max(0.58, Math.min(1.85, inSpd));
+        let dirX = toPx;
+        let dirZ = toPz;
+        if (inSpd > 0.20) {
+          // 融合 45% 原本入射動量與 55% 袋心方向，保留自然入袋切角且保證必入洞井
+          const bx = (prevVx / inSpd) * 0.45 + toPx * 0.55;
+          const bz = (prevVz / inSpd) * 0.45 + toPz * 0.55;
+          const bLen = Math.hypot(bx, bz) || 1;
+          dirX = bx / bLen;
+          dirZ = bz / bLen;
+        }
         entry.dropAnim = {
           active: true,
+          enteredHole: initDist <= holeR * 0.92,
+          t: 0,
           pocketX: pk.x,
           pocketZ: pk.z,
           holeR,
-          vx: launchVx,
+          vx: dirX * clampedSpd,
           vy: 0,
-          vz: launchVz
+          vz: dirZ * clampedSpd
         };
       } else if (!entry.pocketed) {
         entry.dropAnim = null;
@@ -2424,54 +2451,71 @@ export class BilliardsScene3D {
         if (m.visible) {
           const da = entry.dropAnim;
           if (da && da.active) {
-            const dxC = da.pocketX - m.position.x;
-            const dzC = da.pocketZ - m.position.z;
-            const distC = Math.hypot(dxC, dzC);
-
-            // 1. 袋沿微斜坡重力向袋心拉入，同時保留真實進球水平慣性
-            if (distC > 0.002) {
-              const pull = 3.8 * clampedDt;
-              da.vx += (dxC / distC) * pull;
-              da.vz += (dzC / distC) * pull;
-            }
+            da.t += clampedDt;
             const prevX = m.position.x;
             const prevZ = m.position.z;
-            m.position.x += da.vx * clampedDt;
-            m.position.z += da.vz * clampedDt;
+            const maxWallR = Math.max(0.008, da.holeR - R * 0.72);
 
-            // 2. 撞擊洞內真皮後壁時逼真輕彈回洞心（再也不會穿出袋外或瞬間傳送！）
-            const relX = m.position.x - da.pocketX;
-            const relZ = m.position.z - da.pocketZ;
-            const relDist = Math.hypot(relX, relZ);
-            const maxWallR = Math.max(0.006, da.holeR - R * 0.72);
-            if (relDist > maxWallR && m.position.y < TABLE_SURFACE_Y + R * 0.92) {
-              const nx = relX / relDist;
-              const nz = relZ / relDist;
-              m.position.x = da.pocketX + nx * maxWallR;
-              m.position.z = da.pocketZ + nz * maxWallR;
-              const vn = da.vx * nx + da.vz * nz;
-              if (vn > 0) {
-                da.vx -= 1.28 * vn * nx;
-                da.vz -= 1.28 * vn * nz;
+            // 分成小步推進，確保即使高速進球或畫面微卡頓也絕不可能單幀飛越袋口！
+            const subSteps = 3;
+            const subDt = clampedDt / subSteps;
+            for (let s = 0; s < subSteps; s++) {
+              const dxC = da.pocketX - m.position.x;
+              const dzC = da.pocketZ - m.position.z;
+              const distC = Math.hypot(dxC, dzC);
+
+              if (!da.enteredHole) {
+                // 尚未進洞前強力順著袋沿斜坡滾向袋心
+                if (distC > 0.002) {
+                  const pull = 7.5 * subDt;
+                  da.vx += (dxC / distC) * pull;
+                  da.vz += (dzC / distC) * pull;
+                }
+              } else {
+                // 進洞後水平速度自然收斂至洞心
+                da.vx *= Math.max(0, 1 - 3.2 * subDt);
+                da.vz *= Math.max(0, 1 - 3.2 * subDt);
               }
-              da.vx *= 0.62;
-              da.vz *= 0.62;
+
+              m.position.x += da.vx * subDt;
+              m.position.z += da.vz * subDt;
+
+              const relX = m.position.x - da.pocketX;
+              const relZ = m.position.z - da.pocketZ;
+              const relDist = Math.hypot(relX, relZ);
+              const vOut = relDist > 1e-5 ? (relX * da.vx + relZ * da.vz) / relDist : 0;
+
+              // 一旦進入洞內或任何試圖往袋外移動的趨勢，立即永久鎖進實體洞井內並啟動重力墜落！
+              if (!da.enteredHole && (relDist <= da.holeR * 0.92 || vOut > 0)) {
+                da.enteredHole = true;
+              }
+
+              if (da.enteredHole) {
+                if (relDist > maxWallR) {
+                  const nx = relX / relDist;
+                  const nz = relZ / relDist;
+                  m.position.x = da.pocketX + nx * maxWallR;
+                  m.position.z = da.pocketZ + nz * maxWallR;
+                  const vn = da.vx * nx + da.vz * nz;
+                  if (vn > 0) {
+                    da.vx -= 1.25 * vn * nx;
+                    da.vz -= 1.25 * vn * nz;
+                  }
+                  da.vx *= 0.55;
+                  da.vz *= 0.55;
+                }
+                da.vy -= 11.5 * subDt;
+                m.position.y += da.vy * subDt;
+                entry.shadow.visible = false;
+              } else {
+                // 正在越過袋沿的最後幾公分：微傾壓低並淡出陰影
+                m.position.y = Math.min(m.position.y, TABLE_SURFACE_Y + R - Math.max(0, (da.holeR + R * 0.25 - relDist) * 0.14));
+                entry.shadow.position.set(m.position.x, TABLE_SURFACE_Y + 0.0012, m.position.z);
+                entry.shadow.material.opacity = Math.max(0, (relDist - da.holeR * 0.9) / (R * 0.5));
+              }
             }
 
-            // 3. 球心越過實體洞口邊緣後開始承受真實 9.81 m/s² 重力弧線墜落！
-            const overHole = relDist < da.holeR - R * 0.08;
-            if (overHole) {
-              da.vy -= 9.81 * clampedDt;
-              m.position.y += da.vy * clampedDt;
-              entry.shadow.visible = false;
-            } else {
-              // 正在越過袋沿：球體略微前傾壓低並淡化陰影
-              m.position.y = Math.min(m.position.y, TABLE_SURFACE_Y + R - Math.max(0, (da.holeR + R * 0.25 - relDist) * 0.14));
-              entry.shadow.position.set(m.position.x, TABLE_SURFACE_Y + 0.0012, m.position.z);
-              entry.shadow.material.opacity = Math.max(0, (relDist - (da.holeR - R * 0.1)) / (R * 0.5));
-            }
-
-            // 4. 滾進與墜落途中持續自轉，動作自然流暢
+            // 滾進與墜落途中持續自轉，動作自然流暢
             const stepDx = m.position.x - prevX;
             const stepDz = m.position.z - prevZ;
             const stepDist = Math.hypot(stepDx, stepDz);
@@ -2481,7 +2525,7 @@ export class BilliardsScene3D {
               m.quaternion.premultiply(deltaQuat);
             }
 
-            if (m.position.y < TABLE_SURFACE_Y - 0.125) {
+            if (m.position.y < TABLE_SURFACE_Y - 0.125 || da.t > 0.65) {
               da.active = false;
               m.visible = false;
               entry.shadow.visible = false;
