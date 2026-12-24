@@ -47,6 +47,7 @@ export class AvatarManager3D {
     this.audience = [];
     this.showcaseEntry = null;
     this.showcaseOpts = null;
+    this.bridgeStylePref = 'auto'; // 'auto' | 'closed' | 'open'
     this.pendingMembers = [];
     this.pendingModeId = 'nineball';
 
@@ -55,6 +56,10 @@ export class AvatarManager3D {
     this.loader = new GLTFLoader();
 
     this.preloadCoreModels();
+  }
+
+  setBridgeStyle(style = 'auto') {
+    this.bridgeStylePref = ['auto', 'closed', 'open'].includes(style) ? style : 'auto';
   }
 
   ensureModelLoaded(charId) {
@@ -892,6 +897,24 @@ export class AvatarManager3D {
     bone.updateWorldMatrix(false, true);
   }
 
+  /**
+   * 精確將手掌骨骼對齊至指定的世界正交座標系 (wantX=腕→指尖, wantY=掌心法線, wantZ=左手小指/右手大拇指側)
+   */
+  orientBoneWorldBasis(bone, wantX, wantY, wantZ, blend = 1) {
+    if (!bone || !bone.parent || blend <= 1e-4) return;
+    bone.parent.updateWorldMatrix(true, false);
+    const m = new THREE.Matrix4().makeBasis(wantX, wantY, wantZ);
+    const targetWorldQ = TEMP_Q1.setFromRotationMatrix(m);
+    const parentWorldQ = bone.parent.getWorldQuaternion(TEMP_Q2);
+    const localQ = TEMP_Q3.copy(parentWorldQ).invert().multiply(targetWorldQ);
+    if (blend >= 0.999) {
+      bone.quaternion.copy(localQ);
+    } else {
+      bone.quaternion.slerp(localQ, blend);
+    }
+    bone.updateWorldMatrix(false, true);
+  }
+
   resetEntryBindPose(entry) {
     for (const [bone, q] of entry.bindQuats.entries()) {
       bone.quaternion.copy(q);
@@ -899,9 +922,9 @@ export class AvatarManager3D {
   }
 
   /**
-   * 80 骨 Mixamo 雙臂 2-Bone IK（支援 Open Bridge 手掌平貼、內扣握桿、以及站立掌心自然內收！）
+   * 80 骨 Mixamo 雙臂 2-Bone IK ＋ 解剖級 30 根指節精雕（精準修正左右手皆以 +Z 向掌心內扣，支援開放 V 手架、鳳眼封閉手架與職業鬆握！）
    */
-  solveArmIK(entry, side, targetWorld, poleWorld, fingerPose = 'neutral', twistRad = 0, wristLiftAxis = null, wristLiftRad = 0) {
+  solveArmIK(entry, side, targetWorld, poleWorld, fingerPose = 'neutral', twistRad = 0, wristLiftAxis = null, wristLiftRad = 0, handBasis = null) {
     const b = entry.bones;
     const prefix = side === 'L' ? 'Left' : 'Right';
     const upper = b[`${prefix}Arm`];
@@ -924,7 +947,7 @@ export class AvatarManager3D {
     this.aimBoneToWorld(upper, lower, pts.mid);
     this.aimBoneToWorld(lower, hand, pts.end);
 
-    // 沿小臂軸線旋轉手腕／前臂（讓站立掌心自然朝內貼大腿，或架桿掌心平貼桌布！）
+    // 沿小臂軸線旋轉前臂（讓站立掌心自然貼大腿，或架桿前臂自然內旋！）
     if (Math.abs(twistRad) > 1e-4) {
       const foreDir = TEMP_V4.subVectors(pts.end, pts.mid);
       if (foreDir.lengthSq() > 1e-6) {
@@ -933,73 +956,176 @@ export class AvatarManager3D {
       }
     }
 
-    if (wristLiftAxis && Math.abs(wristLiftRad) > 1e-4) {
+    if (handBasis && handBasis.x && handBasis.y && handBasis.z) {
+      this.orientBoneWorldBasis(hand, handBasis.x, handBasis.y, handBasis.z, handBasis.blend ?? 1);
+    } else if (wristLiftAxis && Math.abs(wristLiftRad) > 1e-4) {
       this.applyWorldAxisRotation(hand, wristLiftAxis, wristLiftRad);
     }
 
-    // 80 骨真實五指姿態（AvatarStudio Mixamo：右手 +Z 內扣包死球桿、左手 -Z 內扣！）
+    // 實測驗證之 AvatarStudio 80 骨指節法則：左右手四指皆以 +Z 向掌心(+Y)內扣、-Z 向手背(-Y)拱起！
+    // 大拇指：+Z 向食指內收；左手 +Y 向掌心／-Y 抬高成 V 槽壁，右手 -Y 向掌心包桿！
     const fingers = side === 'L' ? entry.fingerBonesL : entry.fingerBonesR;
-    const curlSign = side === 'R' ? 1 : -1;
+    const isLeft = side === 'L';
+    const thumbPalmSign = isLeft ? 1 : -1;
+
     for (const { bone: fb, name } of fingers) {
       const baseQ = entry.bindQuats.get(fb);
       if (!baseQ) continue;
       fb.quaternion.copy(baseQ);
-      if (fingerPose === 'grip') {
-        if (name.includes('Thumb')) fb.rotateZ(curlSign * 0.42);
-        else fb.rotateZ(curlSign * 0.88);
+
+      if (fingerPose === 'pro_grip') {
+        // ✊ 世界冠軍標準鬆握球桿：食指＋中指穩穩托扣桿身下緣、大拇指服貼扣住內上側、無名指與小指自然漸鬆絕不死攥！
+        if (name.includes('Thumb')) {
+          if (name.endsWith('1')) { fb.rotateZ(0.55); fb.rotateY(thumbPalmSign * 0.48); }
+          else if (name.endsWith('2')) { fb.rotateZ(0.42); fb.rotateY(thumbPalmSign * 0.28); }
+          else { fb.rotateZ(0.32); }
+        } else if (name.includes('Index')) {
+          if (name.endsWith('1')) fb.rotateZ(0.82);
+          else if (name.endsWith('2')) fb.rotateZ(1.18);
+          else fb.rotateZ(0.86);
+        } else if (name.includes('Middle')) {
+          if (name.endsWith('1')) fb.rotateZ(0.76);
+          else if (name.endsWith('2')) fb.rotateZ(1.12);
+          else fb.rotateZ(0.80);
+        } else if (name.includes('Ring')) {
+          if (name.endsWith('1')) fb.rotateZ(0.54);
+          else if (name.endsWith('2')) fb.rotateZ(0.82);
+          else fb.rotateZ(0.52);
+        } else {
+          // 小指自然微捲放鬆，完美還原職業選手手腕柔順感！
+          if (name.endsWith('1')) fb.rotateZ(0.38);
+          else if (name.endsWith('2')) fb.rotateZ(0.60);
+          else fb.rotateZ(0.38);
+        }
+      } else if (fingerPose === 'grip') {
+        if (name.includes('Thumb')) {
+          fb.rotateZ(0.48);
+          fb.rotateY(thumbPalmSign * 0.36);
+        } else {
+          fb.rotateZ(0.92);
+        }
       } else if (fingerPose === 'fist') {
         if (name.includes('Thumb')) {
-          fb.rotateZ(curlSign * 0.56);
-          fb.rotateX(0.42);
+          fb.rotateZ(0.62);
+          fb.rotateY(thumbPalmSign * 0.52);
         } else {
-          fb.rotateZ(curlSign * 1.46);
+          fb.rotateZ(1.44);
         }
       } else if (fingerPose === 'middle_finger') {
-        // 🖕 30 骨極致精雕比中指：中指筆直擎天、食指／無名指／小指緊握成拳、大拇指服貼收壓於食指外側！
+        // 🖕 30 骨極致精雕比中指：中指筆直擎天、食指／無名指／小指緊握成拳、大拇指緊壓於食指外側！
         if (name.includes('Middle')) {
-          if (name.endsWith('1')) fb.rotateZ(curlSign * -0.06);
+          if (name.endsWith('1')) fb.rotateZ(-0.06);
         } else if (name.includes('Thumb')) {
-          fb.rotateZ(curlSign * 0.68);
-          fb.rotateX(0.46);
+          fb.rotateZ(0.72);
+          fb.rotateY(thumbPalmSign * 0.56);
         } else {
-          fb.rotateZ(curlSign * 1.56);
+          fb.rotateZ(1.56);
         }
       } else if (fingerPose === 'point') {
-        // 👆 單指筆直指人宣戰
         if (name.includes('Index')) {
-          if (name.endsWith('1')) fb.rotateZ(curlSign * -0.05);
+          if (name.endsWith('1')) fb.rotateZ(-0.05);
         } else if (name.includes('Thumb')) {
-          fb.rotateZ(curlSign * 0.65);
+          fb.rotateZ(0.66);
+          fb.rotateY(thumbPalmSign * 0.44);
         } else {
-          fb.rotateZ(curlSign * 1.45);
+          fb.rotateZ(1.45);
         }
       } else if (fingerPose === 'knife_hand') {
-        // 🔪 食指＋中指併攏筆直（割喉宣戰手刀！）
         if (name.includes('Index') || name.includes('Middle')) {
           fb.rotateZ(0);
         } else if (name.includes('Thumb')) {
-          fb.rotateZ(curlSign * 0.58);
+          fb.rotateZ(0.58);
+          fb.rotateY(thumbPalmSign * 0.38);
         } else {
-          fb.rotateZ(curlSign * 1.42);
+          fb.rotateZ(1.42);
         }
       } else if (fingerPose === 'open_palm') {
-        // ✋ 五指張開微展（兩手一攤／飛吻）
-        if (name.includes('Thumb')) fb.rotateZ(curlSign * -0.10);
-        else fb.rotateZ(curlSign * -0.06);
+        if (name.includes('Thumb')) fb.rotateZ(-0.12);
+        else fb.rotateZ(-0.06);
       } else if (fingerPose === 'open_bridge') {
-        // 立體五指 Open Bridge：拇指內收貼緊食指指根成 V 槽，四指自然拱起指尖貼桌布！
+        // 🖐 職業開放式 V 型手架（Snooker / 9-Ball Open V-Bridge）：
+        // 大拇指緊緊內收並向上頂起緊貼食指關節形成 V 槽護壁；四指扇形外展拱成穩固帳篷腳撐住桌布！
         if (name.includes('Thumb')) {
-          fb.rotateZ(curlSign * 0.34);
-          fb.rotateY(curlSign * -0.25);
-        } else if (name.endsWith('1')) {
-          fb.rotateZ(curlSign * -0.18);
+          if (name.endsWith('1')) { fb.rotateZ(0.52); fb.rotateY(-thumbPalmSign * 0.48); }
+          else if (name.endsWith('2')) { fb.rotateZ(0.24); fb.rotateY(-thumbPalmSign * 0.22); }
+          else { fb.rotateZ(0.10); }
+        } else if (name.includes('Index')) {
+          if (name.endsWith('1')) { fb.rotateZ(-0.34); fb.rotateY(0.08); }
+          else if (name.endsWith('2')) fb.rotateZ(0.66);
+          else fb.rotateZ(0.42);
+        } else if (name.includes('Middle')) {
+          if (name.endsWith('1')) { fb.rotateZ(-0.28); fb.rotateY(-0.10); }
+          else if (name.endsWith('2')) fb.rotateZ(0.68);
+          else fb.rotateZ(0.42);
+        } else if (name.includes('Ring')) {
+          if (name.endsWith('1')) { fb.rotateZ(-0.20); fb.rotateY(-0.26); }
+          else if (name.endsWith('2')) fb.rotateZ(0.62);
+          else fb.rotateZ(0.38);
         } else {
-          fb.rotateZ(curlSign * 0.38);
+          if (name.endsWith('1')) { fb.rotateZ(-0.14); fb.rotateY(-0.40); }
+          else if (name.endsWith('2')) fb.rotateZ(0.56);
+          else fb.rotateZ(0.34);
+        }
+      } else if (fingerPose === 'closed_bridge') {
+        // 👌 職業鳳眼封閉式手架（Closed Loop Bridge）：
+        // 食指拱圈緊扣球桿上方與內收的大拇指指腹合圍成「鳳眼指環」鎖死球桿；中指／無名指／小指寬幅扇形撐地穩如泰山！
+        if (name.includes('Thumb')) {
+          if (name.endsWith('1')) { fb.rotateZ(0.62); fb.rotateY(-thumbPalmSign * 0.14); }
+          else if (name.endsWith('2')) { fb.rotateZ(0.34); fb.rotateY(thumbPalmSign * 0.22); }
+          else { fb.rotateZ(0.22); }
+        } else if (name.includes('Index')) {
+          if (name.endsWith('1')) { fb.rotateZ(0.28); fb.rotateY(0.22); }
+          else if (name.endsWith('2')) fb.rotateZ(1.26);
+          else fb.rotateZ(1.04);
+        } else if (name.includes('Middle')) {
+          if (name.endsWith('1')) { fb.rotateZ(-0.32); fb.rotateY(-0.14); }
+          else if (name.endsWith('2')) fb.rotateZ(0.56);
+          else fb.rotateZ(0.34);
+        } else if (name.includes('Ring')) {
+          if (name.endsWith('1')) { fb.rotateZ(-0.24); fb.rotateY(-0.28); }
+          else if (name.endsWith('2')) fb.rotateZ(0.52);
+          else fb.rotateZ(0.32);
+        } else {
+          if (name.endsWith('1')) { fb.rotateZ(-0.16); fb.rotateY(-0.42); }
+          else if (name.endsWith('2')) fb.rotateZ(0.46);
+          else fb.rotateZ(0.28);
+        }
+      } else if (fingerPose === 'rail_bridge') {
+        // 🪵 貼庫手架（Rail Bridge）：掌根穩靠木框、大拇指內貼成槽、食中指微勾扣住庫邊橡膠內緣！
+        if (name.includes('Thumb')) {
+          if (name.endsWith('1')) { fb.rotateZ(0.54); fb.rotateY(-thumbPalmSign * 0.42); }
+          else { fb.rotateZ(0.20); }
+        } else if (name.includes('Index')) {
+          if (name.endsWith('1')) fb.rotateZ(0.22);
+          else if (name.endsWith('2')) fb.rotateZ(0.88);
+          else fb.rotateZ(0.68);
+        } else {
+          if (name.endsWith('1')) fb.rotateZ(0.14);
+          else if (name.endsWith('2')) fb.rotateZ(0.76);
+          else fb.rotateZ(0.55);
+        }
+      } else if (fingerPose === 'high_bridge') {
+        // 🚀 高仰角跳球／大弧線高架三角架（Steeple Bridge）：五指陡立高拱成高塔支撐高架桿身！
+        if (name.includes('Thumb')) {
+          if (name.endsWith('1')) { fb.rotateZ(0.58); fb.rotateY(-thumbPalmSign * 0.32); }
+          else { fb.rotateZ(0.26); }
+        } else if (name.includes('Index')) {
+          if (name.endsWith('1')) fb.rotateZ(0.18);
+          else if (name.endsWith('2')) fb.rotateZ(0.84);
+          else fb.rotateZ(0.56);
+        } else {
+          if (name.endsWith('1')) { fb.rotateZ(0.08); fb.rotateY(-0.18); }
+          else if (name.endsWith('2')) fb.rotateZ(0.44);
+          else fb.rotateZ(0.24);
         }
       } else {
-        // 站立／走動：五指微微自然向內曲放，徹底告別僵硬張掌！
-        if (name.includes('Thumb')) fb.rotateZ(curlSign * 0.12);
-        else fb.rotateZ(curlSign * 0.24);
+        // 站立／走動：雙手五指皆自然微微向掌心內曲，徹底告別僵硬張掌！
+        if (name.includes('Thumb')) {
+          fb.rotateZ(0.16);
+          fb.rotateY(thumbPalmSign * 0.14);
+        } else {
+          fb.rotateZ(0.24);
+        }
       }
     }
   }
@@ -1397,6 +1523,13 @@ export class AvatarManager3D {
         const useRest = lAlong > 1.08 && !isHighElev;
         let bridgeTarget;
         let lPose = 'open_bridge';
+        let lHandBasis = null;
+
+        // 計算球桿水平方向與世界基準向量，供左手手架與右手垂腕精準對齊！
+        const cueHoriz = new THREE.Vector3(cueDir.x, 0, cueDir.z);
+        if (cueHoriz.lengthSq() < 1e-6) cueHoriz.set(fwdX, 0, fwdZ);
+        cueHoriz.normalize();
+        const cueRight = new THREE.Vector3(-cueHoriz.z, 0, cueHoriz.x).normalize();
 
         if (useRest && entry.restGroup) {
           lPose = 'grip';
@@ -1413,19 +1546,62 @@ export class AvatarManager3D {
         } else {
           if (entry.restGroup) entry.restGroup.visible = false;
           const bridgeBack = isHighElev
-            ? Math.max(0.18, Math.min(0.44, lAlong - 0.30))
-            : Math.max(0.24, Math.min(0.58, lAlong - 0.34));
-          bridgeTarget = new THREE.Vector3().copy(tipPos).addScaledVector(cueDir, -bridgeBack);
-          const nearRail = Math.abs(bridgeTarget.x) > halfL - 0.055 || Math.abs(bridgeTarget.z) > halfW - 0.055;
-          // 腕關節維持在桌布上方 5.8cm 搭配手腕微仰與拱指，展現立體 Open Bridge 手架！
-          bridgeTarget.y = Math.max(nearRail ? (TABLE_SURFACE_Y + 0.072) : (TABLE_SURFACE_Y + 0.058), bridgeTarget.y + 0.022);
+            ? Math.max(0.18, Math.min(0.42, lAlong - 0.30))
+            : Math.max(0.24, Math.min(0.56, lAlong - 0.33));
+          const cueBridgePt = new THREE.Vector3().copy(tipPos).addScaledVector(cueDir, -bridgeBack);
+          const nearRail = Math.abs(cueBridgePt.x) > halfL - 0.055 || Math.abs(cueBridgePt.z) > halfW - 0.055;
+
+          // 自動選擇最擬真的專業手架（九球／黑八預設「鳳眼封閉式手架」，司諾克預設「開放式 V 型手架」，貼庫／高仰角自動變形！）
+          const prefBridge = this.bridgeStylePref || 'auto';
+          const useClosed = prefBridge === 'closed' || (prefBridge === 'auto' && !String(modeId || '').startsWith('snooker'));
+          lPose = isHighElev ? 'high_bridge' : (nearRail ? 'rail_bridge' : (useClosed ? 'closed_bridge' : 'open_bridge'));
+
+          // 左手手掌正交對齊（local +X=腕→指尖沿球桿前傾微內斜, local +Y=掌心朝下貼布, local +Z=小指朝左外展！）
+          const lX = new THREE.Vector3()
+            .copy(cueHoriz).multiplyScalar(0.91)
+            .addScaledVector(cueRight, useClosed ? 0.32 : 0.38)
+            .addScaledVector(upAxis, isHighElev ? -0.34 : -0.14)
+            .normalize();
+          const lYRaw = new THREE.Vector3()
+            .copy(upAxis).multiplyScalar(-0.96)
+            .addScaledVector(cueRight, 0.24)
+            .normalize();
+          const lZ = new THREE.Vector3().crossVectors(lX, lYRaw).normalize();
+          const lY = new THREE.Vector3().crossVectors(lZ, lX).normalize();
+          lHandBasis = { x: lX, y: lY, z: lZ, blend: sb };
+
+          // 精確反推手腕偏移量：讓「大拇指與食指 V 槽／鳳眼指環」精準套在 cueBridgePt 球桿軸心上，掌根穩落桌布！
+          const wristBack = useClosed ? 0.072 : 0.068;
+          const wristLeft = useClosed ? 0.022 : 0.036;
+          const wristDrop = isHighElev ? 0.010 : (useClosed ? 0.016 : 0.017);
+          bridgeTarget = new THREE.Vector3()
+            .copy(cueBridgePt)
+            .addScaledVector(lX, -wristBack)
+            .addScaledVector(cueRight, -wristLeft)
+            .addScaledVector(upAxis, -wristDrop);
+          const minWristY = nearRail ? (TABLE_SURFACE_Y + 0.058) : (TABLE_SURFACE_Y + 0.026);
+          bridgeTarget.y = Math.max(minWristY, bridgeTarget.y);
         }
 
-        // 右手握點精準落在右肩正下方（90° 垂直小臂鐘擺核心！），隨拉桿與送桿前後鐘擺！
-        const baseGrip = Math.max(0.92, Math.min(isHighElev ? 1.08 : 1.24, rAlong + 0.04));
-        const gripBack = Math.max(0.76, Math.min(isHighElev ? 1.20 : 1.40, baseGrip + pullAmount));
-        const gripTarget = new THREE.Vector3().copy(tipPos).addScaledVector(cueDir, -gripBack);
-        gripTarget.y = Math.max(TABLE_SURFACE_Y + 0.068, Math.min(rShoulderPos.y + 0.42, gripTarget.y + 0.028));
+        // 右手職業 90° 純鐘擺握桿（精準反推手腕高於球桿 ~7.4cm：讓「食指＋中指指槽」穩穩托住球桿後把而非手腕穿桿！）
+        const baseGrip = Math.max(0.90, Math.min(isHighElev ? 1.06 : 1.24, rAlong + 0.02));
+        const gripBack = Math.max(0.74, Math.min(isHighElev ? 1.20 : 1.40, baseGrip + pullAmount));
+        const cueGripPt = new THREE.Vector3().copy(tipPos).addScaledVector(cueDir, -gripBack);
+
+        // 右手手掌正交對齊（local +Z=大拇指/食指精準沿 +cueDir 朝向母球, local +X=手腕垂墜直指下方, local +Y=掌心朝內包桿！）
+        const rZ = new THREE.Vector3().copy(cueDir).normalize();
+        const downPerp = new THREE.Vector3(0, -1, 0).addScaledVector(rZ, rZ.y);
+        if (downPerp.lengthSq() < 1e-5) downPerp.set(0, -1, 0);
+        const rX = downPerp.normalize();
+        const rY = new THREE.Vector3().crossVectors(rZ, rX).normalize();
+        const rHandBasis = { x: rX, y: rY, z: rZ, blend: sb };
+
+        // 將 RightHand 腕骨置於球桿上方 7.4cm、微偏外側 2.2cm，讓自然垂落的食指／中指／拇指指環精準鎖死球桿後把！
+        const gripTarget = new THREE.Vector3()
+          .copy(cueGripPt)
+          .addScaledVector(rX, -0.074)
+          .addScaledVector(rY, -0.022);
+        gripTarget.y = Math.max(TABLE_SURFACE_Y + 0.092, Math.min(rShoulderPos.y + 0.44, gripTarget.y));
 
         if (sb < 0.999) {
           const standL = new THREE.Vector3(lShoulderPos.x + fwdX * 0.04 - rightX * 0.05, lShoulderPos.y - 0.50, lShoulderPos.z + fwdZ * 0.04 - rightZ * 0.05);
@@ -1434,13 +1610,12 @@ export class AvatarManager3D {
           gripTarget.lerpVectors(standR, gripTarget, sb);
         }
 
-        // 左肘自然微彎外展（不死直僵硬）；右肘高提指向正上方形成招牌 90° 倒 L 鐘擺小臂！
-        const leftPole = new THREE.Vector3(-fwdX * 0.18 - rightX * 0.92, 0.36 + elev01 * 0.35, -fwdZ * 0.18 - rightZ * 0.92);
-        const rightPole = new THREE.Vector3(-cueDir.x * 0.12 + rightX * (0.08 + elev01 * 0.22), 1.0, -cueDir.z * 0.12 + rightZ * (0.08 + elev01 * 0.22));
+        // 左肘自然微彎外展；右肘筆直高提指天，打造 90° 純垂直鐘擺前臂！
+        const leftPole = new THREE.Vector3(-fwdX * 0.16 - rightX * 0.92, 0.38 + elev01 * 0.35, -fwdZ * 0.16 - rightZ * 0.92);
+        const rightPole = new THREE.Vector3(-cueDir.x * 0.08 + rightX * (0.06 + elev01 * 0.20), 1.0, -cueDir.z * 0.08 + rightZ * (0.06 + elev01 * 0.20));
 
-        const isOpenBridge = lPose === 'open_bridge';
-        this.solveArmIK(entry, 'L', bridgeTarget, leftPole, sb > 0.6 ? lPose : 'neutral', (isOpenBridge ? 0.48 : 0.12) * sb, isOpenBridge ? rightAxis : null, isOpenBridge ? (0.52 * sb) : 0);
-        this.solveArmIK(entry, 'R', gripTarget, rightPole, sb > 0.6 ? 'grip' : 'neutral', 0);
+        this.solveArmIK(entry, 'L', bridgeTarget, leftPole, sb > 0.55 ? lPose : 'neutral', 0.36 * sb, null, 0, lHandBasis);
+        this.solveArmIK(entry, 'R', gripTarget, rightPole, sb > 0.55 ? 'pro_grip' : 'neutral', 0, null, 0, rHandBasis);
       } else if (isPlacingNow && ctx.hoverPlacePos) {
         // 自由球擺球真人放球姿態：微傾身伸出右手將白球放上檯面！
         if (entry.restGroup) entry.restGroup.visible = false;

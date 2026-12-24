@@ -4248,13 +4248,10 @@ export class BilliardsScene3D {
   }
 
   /**
-   * 觸發指定玩家的 3D 紳士嘲諷動作；若為本機玩家在第一人稱下發起，自動切 2.55 秒正面特寫鏡頭讓自己也看得到！
+   * 觸發指定玩家的 3D 紳士嘲諷動作（絕不擅自把鏡頭轉向自己，讓對手與觀戰者／3D自由視角直接看到完整動作！）
    */
-  triggerAvatarTaunt(memberId, tauntId, label, isSelf = false) {
+  triggerAvatarTaunt(memberId, tauntId, label) {
     this.avatarManager.triggerTaunt(memberId, tauntId, label);
-    if (isSelf && (this.cameraMode === 'fp' || this.cameraMode === 'walk') && this.latestPhase !== 'simulating') {
-      this.tauntPreview = { active: true, memberId, timer: 2.55 };
-    }
   }
 
   cancelTauntPreview() {
@@ -4276,6 +4273,10 @@ export class BilliardsScene3D {
 
   setShowcaseAvatar(opts) {
     this.avatarManager.setShowcaseAvatar(opts);
+  }
+
+  setBridgeStyle(style) {
+    this.avatarManager.setBridgeStyle?.(style);
   }
 
   triggerAudienceCheer(kind = 'light') {

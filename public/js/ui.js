@@ -152,6 +152,7 @@ export class UIController {
       setCueSkin: document.getElementById('set-cue-skin'),
       setHatStyle: document.getElementById('set-hat-style'),
       setAccentColor: document.getElementById('set-accent-color'),
+      setBridgeStyle: document.getElementById('set-bridge-style'),
       setAimGuide: document.getElementById('set-aim-guide'),
       setMouseSens: document.getElementById('set-mouse-sens'),
       valMouseSens: document.getElementById('val-mouse-sens'),
@@ -520,6 +521,7 @@ export class UIController {
     this.el.setCueSkin.addEventListener('change', () => emitPref({ cueSkin: this.el.setCueSkin.value }));
     this.el.setHatStyle.addEventListener('change', () => emitPref({ hatStyle: this.el.setHatStyle.value }));
     this.el.setAccentColor.addEventListener('change', () => emitPref({ colorIndex: Number(this.el.setAccentColor.value) || 0 }));
+    this.el.setBridgeStyle?.addEventListener('change', () => emitPref({ bridgeStyle: this.el.setBridgeStyle.value }));
     this.el.setAimGuide.addEventListener('change', () => emitPref({ aimGuide: this.el.setAimGuide.value }));
 
     const bindSlider = (inputEl, labelEl, key, fmt) => {
@@ -932,6 +934,7 @@ export class UIController {
     this.el.hatStyleSelect.value = prefs.hatStyle;
     this.el.setAccentColor.value = String(prefs.colorIndex ?? 0);
     this.el.accentColorSelect.value = String(prefs.colorIndex ?? 0);
+    if (this.el.setBridgeStyle) this.el.setBridgeStyle.value = prefs.bridgeStyle || 'auto';
     this.el.setAimGuide.value = prefs.aimGuide;
     this.el.aimGuideSelect.value = prefs.aimGuide;
     this.selectedCharacterId = prefs.characterId || (prefs.bodyType === 'female' ? 'sophia' : 'james');

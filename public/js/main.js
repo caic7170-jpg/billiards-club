@@ -39,6 +39,7 @@ const PREFS_KEY = 'billiards_club_prefs_v3';
 const DEFAULT_PREFS = {
   qualityMode: 'cinema',
   venueTheme: 'whiskey',
+  bridgeStyle: 'auto',
   feltTheme: 'default',
   cueSkin: 'classic',
   hatStyle: 'none',
@@ -513,6 +514,7 @@ function applyAllPrefs(syncAppearance = false) {
   const qMode = prefs.qualityMode || (prefs.highQuality === false ? 'pro120' : 'cinema');
   scene3d.setQualityMode(qMode);
   scene3d.setVenueTheme(prefs.venueTheme || 'whiskey');
+  scene3d.setBridgeStyle(prefs.bridgeStyle || 'auto');
   scene3d.setFeltTheme(prefs.feltTheme);
   scene3d.setCueSkin(prefs.cueSkin);
   scene3d.setCueBallStyle(prefs.cueBallStyle || 'pro_dots');
@@ -875,9 +877,11 @@ socket.on('chalk_toss', ({ sender, targetX, targetZ }) => {
 
 socket.on('avatar_taunt', ({ id, name, tauntId, label }) => {
   const isSelf = id === mySocketId || (roomState?.roomType === 'local2p');
-  scene3d.triggerAvatarTaunt(id, tauntId, label, isSelf);
+  scene3d.triggerAvatarTaunt(id, tauntId, label);
   sound.playTauntSound(tauntId);
-  if (!isSelf) {
+  if (isSelf) {
+    ui.showToast(`你對對手比出了：${label}`);
+  } else {
     ui.showToast(`${name}：${label}`);
   }
 });
