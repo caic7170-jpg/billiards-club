@@ -31,8 +31,9 @@ export class UIController {
       segShotClock: document.getElementById('seg-shot-clock'),
       segDoubles: document.getElementById('seg-doubles'),
       segAimGuide: document.getElementById('seg-aim-guide'),
-      segBodyType: document.getElementById('seg-body-type'),
+      segCharacterId: document.getElementById('seg-character-id'),
       segHatStyle: document.getElementById('seg-hat-style'),
+      segGlasses: document.getElementById('seg-glasses'),
       swatchAccentColor: document.getElementById('swatch-accent-color'),
       segCueSkin: document.getElementById('seg-cue-skin'),
       segFeltTheme: document.getElementById('seg-felt-theme'),
@@ -212,7 +213,8 @@ export class UIController {
     };
 
     this.selectedMode = 'nineball';
-    this.selectedBodyType = 'male';
+    this.selectedCharacterId = 'james';
+    this.selectedGlasses = 'off';
     this.selectedChallengeCat = 'all';
     this.latestCareer = null;
     this.latestLeaderboard = [];
@@ -266,11 +268,15 @@ export class UIController {
     bindSeg(this.el.segShotClock, this.el.shotClockSelect);
     bindSeg(this.el.segDoubles, this.el.doublesSelect);
     bindSeg(this.el.segAimGuide, this.el.aimGuideSelect, (v) => this.cb.onUpdatePref?.({ aimGuide: v }));
-    bindSeg(this.el.segBodyType, null, (v) => {
-      this.selectedBodyType = v;
-      this.cb.onUpdatePref?.({ bodyType: v });
+    bindSeg(this.el.segCharacterId, null, (v) => {
+      this.selectedCharacterId = v;
+      this.cb.onUpdatePref?.({ characterId: v });
     });
     bindSeg(this.el.segHatStyle, this.el.hatStyleSelect, (v) => this.cb.onUpdatePref?.({ hatStyle: v }));
+    bindSeg(this.el.segGlasses, null, (v) => {
+      this.selectedGlasses = v;
+      this.cb.onUpdatePref?.({ glasses: v });
+    });
     bindSeg(this.el.swatchAccentColor, this.el.accentColorSelect, (v) => this.cb.onUpdatePref?.({ colorIndex: Number(v) || 0 }));
     bindSeg(this.el.segCueSkin, this.el.cueSkinSelect, (v) => this.cb.onUpdatePref?.({ cueSkin: v }));
     bindSeg(this.el.segFeltTheme, this.el.feltThemeSelect, (v) => this.cb.onUpdatePref?.({ feltTheme: v }));
@@ -286,7 +292,9 @@ export class UIController {
     const getCustomOpts = () => ({
       cueSkin: this.el.cueSkinSelect.value,
       hatStyle: this.el.hatStyleSelect.value,
-      bodyType: this.selectedBodyType || 'male',
+      glasses: this.selectedGlasses || 'off',
+      characterId: this.selectedCharacterId || 'james',
+      bodyType: (this.selectedCharacterId === 'sophia' || this.selectedCharacterId === 'olivia') ? 'female' : 'male',
       colorIndex: Number(this.el.accentColorSelect.value) || 0,
       callPocket8: this.el.callPocketCheck.checked,
       raceTo: Number(this.el.raceToSelect?.value) || 1,
@@ -797,15 +805,17 @@ export class UIController {
     this.el.accentColorSelect.value = String(prefs.colorIndex ?? 0);
     this.el.setAimGuide.value = prefs.aimGuide;
     this.el.aimGuideSelect.value = prefs.aimGuide;
-    this.selectedBodyType = prefs.bodyType === 'female' ? 'female' : 'male';
+    this.selectedCharacterId = prefs.characterId || (prefs.bodyType === 'female' ? 'sophia' : 'james');
+    this.selectedGlasses = prefs.glasses === 'noir' ? 'noir' : 'off';
 
     // 同步首頁發光膠囊與色票選中態
     const syncSeg = (container, val) => {
       container?.querySelectorAll('button[data-val]').forEach(b => b.classList.toggle('active', b.dataset.val === String(val)));
     };
     syncSeg(this.el.segAimGuide, prefs.aimGuide);
-    syncSeg(this.el.segBodyType, this.selectedBodyType);
-    syncSeg(this.el.segHatStyle, prefs.hatStyle);
+    syncSeg(this.el.segCharacterId, this.selectedCharacterId);
+    syncSeg(this.el.segHatStyle, prefs.hatStyle || 'none');
+    syncSeg(this.el.segGlasses, this.selectedGlasses);
     syncSeg(this.el.swatchAccentColor, prefs.colorIndex ?? 0);
     syncSeg(this.el.segCueSkin, prefs.cueSkin);
     syncSeg(this.el.segFeltTheme, prefs.feltTheme);

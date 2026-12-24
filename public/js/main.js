@@ -31,12 +31,14 @@ let nudgeHoldDir = 0;
 let targetCycleIdx = 0;
 
 // 完整持久化玩家偏好設定（自動記憶於 localStorage，重開頁面一樣順手！）
-const PREFS_KEY = 'billiards_club_prefs_v2';
+const PREFS_KEY = 'billiards_club_prefs_v3';
 const DEFAULT_PREFS = {
   qualityMode: 'cinema',
   feltTheme: 'default',
   cueSkin: 'classic',
-  hatStyle: 'fedora',
+  hatStyle: 'none',
+  glasses: 'off',
+  characterId: 'james',
   bodyType: 'male',
   cueBallStyle: 'pro_dots',
   colorIndex: 0,
@@ -470,8 +472,9 @@ function applyAllPrefs(syncAppearance = false) {
   scene3d.setCueSkin(prefs.cueSkin);
   scene3d.setCueBallStyle(prefs.cueBallStyle || 'pro_dots');
   scene3d.setShowcaseAvatar({
-    bodyType: prefs.bodyType || 'male',
-    hatStyle: prefs.hatStyle || 'fedora',
+    characterId: prefs.characterId || 'james',
+    hatStyle: prefs.hatStyle || 'none',
+    glasses: prefs.glasses || 'off',
     colorIndex: prefs.colorIndex ?? 0
   });
   sound.setSfxVolume((prefs.sfxVolume ?? 90) / 100);
@@ -490,8 +493,9 @@ function applyAllPrefs(syncAppearance = false) {
     if (syncAppearance) {
       socket.emit('update_appearance', {
         cueSkin: prefs.cueSkin,
-        hatStyle: prefs.hatStyle,
-        bodyType: prefs.bodyType || 'male',
+        hatStyle: prefs.hatStyle || 'none',
+        glasses: prefs.glasses || 'off',
+        characterId: prefs.characterId || 'james',
         colorIndex: prefs.colorIndex
       });
     }
@@ -500,7 +504,7 @@ function applyAllPrefs(syncAppearance = false) {
 }
 
 function applyPrefsPatch(patch) {
-  const appearanceChanged = ('cueSkin' in patch) || ('hatStyle' in patch) || ('colorIndex' in patch) || ('bodyType' in patch);
+  const appearanceChanged = ('cueSkin' in patch) || ('hatStyle' in patch) || ('glasses' in patch) || ('colorIndex' in patch) || ('characterId' in patch) || ('bodyType' in patch);
   prefs = { ...prefs, ...patch };
   savePrefs();
   applyAllPrefs(appearanceChanged);

@@ -1,9 +1,13 @@
 /**
- * 次世代真實 3D 骨骼西裝角色系統（GLB SkinnedMesh + 49/51 骨世界空間 2-Bone IK + 4 位 3D 現場圍觀鼓掌觀眾）
- * - 採用真正 3D 建模之一體成型西裝男（suit_men.glb）與西裝女（suit_women.glb），徹底告別球體／圓柱拼湊感！
- * - 支援 40° 職業側身架桿（下巴低貼球桿、90° 鐘擺小臂、張指 Open Bridge / 木框 Rail Bridge / 黃銅架桿器）。
- * - 方案 1A 零滑步瞬移定位 ＋ 0.42 秒平滑由站立俯身進職業架桿姿。
- * - 內建 4 位吧檯／沙發區 3D 俱樂部現場觀眾，隨時追球觀賽並在進球／絕殺時舉手鼓掌歡呼！
+ * 次世代 3A 電影級寫實西裝 3D 角色系統（80 骨 Mixamo 骨架 + 世界空間 2-Bone IK + 4 位獨立正裝 VIP 觀眾）
+ * - 採用 AvatarStudio (MIT) 精修剝層後之 6 套頂級寫實正裝模型：
+ *   James（黑西裝紅領帶）、Kenji（深藍亞裔精英）、Daniel（成熟雅痞灰西裝）、
+ *   Sophia（直條紋西裝女王）、Olivia（黑西裝長髮名媛）、Marcus（暗格紋商務 VIP）。
+ * - 支援 40° 職業側身俯身架桿（髖部外開零穿衣、下巴低貼球桿、左手五指 Open Bridge 浮貼桌布、
+ *   右手 90° 垂直小臂鐘擺＋五指內扣緊握握把、超遠球自動黃銅架桿器）。
+ * - 支援自由開關 5 款紳士帽（含「不戴帽展現真實髮型」與「👑 金邊傳奇帽」）與「光滑弧面金框雷朋墨鏡」。
+ * - 方案 1A 零滑步瞬移定位 ＋ 0.42 秒平滑由站立壓低進架桿姿。
+ * - 4 位獨立寫實正裝 VIP 現場觀眾於吧檯／沙發區即時追球觀賽、進球與絕殺時舉手鼓掌歡呼！
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -19,8 +23,20 @@ const TEMP_Q1 = new THREE.Quaternion();
 const TEMP_Q2 = new THREE.Quaternion();
 const TEMP_Q3 = new THREE.Quaternion();
 
-const SUIT_COLORS = ['#2e3542', '#3a2a2e', '#263934', '#332b42', '#3d3126', '#25373e'];
-const SKIN_TONES = ['#e0b494', '#d6a684', '#e6be9f', '#cca07e'];
+export const CHARACTER_CATALOG = {
+  james:  { id: 'james',  label: 'James · 黑西裝紳士',  url: '/models/avatar_james.glb',  height: 1.78, isFemale: false },
+  kenji:  { id: 'kenji',  label: 'Kenji · 亞裔精英',    url: '/models/avatar_kenji.glb',  height: 1.77, isFemale: false },
+  daniel: { id: 'daniel', label: 'Daniel · 雅痞灰西裝', url: '/models/avatar_daniel.glb', height: 1.79, isFemale: false },
+  sophia: { id: 'sophia', label: 'Sophia · 條紋西裝女', url: '/models/avatar_sophia.glb', height: 1.68, isFemale: true  },
+  olivia: { id: 'olivia', label: 'Olivia · 黑西裝名媛', url: '/models/avatar_olivia.glb', height: 1.68, isFemale: true  },
+  marcus: { id: 'marcus', label: 'Marcus · 暗格紋 VIP', url: '/models/avatar_marcus.glb', height: 1.80, isFemale: false }
+};
+
+function resolveCharacterId(member) {
+  if (member?.characterId && CHARACTER_CATALOG[member.characterId]) return member.characterId;
+  if (member?.bodyType === 'female') return 'sophia';
+  return 'james';
+}
 
 export class AvatarManager3D {
   constructor(parentGroup) {
@@ -34,268 +50,231 @@ export class AvatarManager3D {
     this.pendingMembers = [];
     this.pendingModeId = 'nineball';
 
-    this.suitNormalTex = null;
-    this.suitTexCache = new Map();
-    this.templates = { male: null, female: null };
-    this.modelsLoaded = false;
+    this.templates = {};
+    this.loadingPromises = new Map();
+    this.loader = new GLTFLoader();
 
-    this.preloadModels();
+    this.preloadCoreModels();
   }
 
-  preloadModels() {
-    const loader = new GLTFLoader();
-    const loadOne = (key, url) => new Promise((resolve) => {
-      loader.load(url, (gltf) => {
-        this.templates[key] = gltf.scene;
-        resolve(true);
-      }, undefined, (err) => {
-        console.warn(`[AvatarManager3D] Failed to load ${url}:`, err);
-        resolve(false);
-      });
-    });
+  ensureModelLoaded(charId) {
+    const id = CHARACTER_CATALOG[charId] ? charId : 'james';
+    if (this.templates[id]) return Promise.resolve(this.templates[id]);
+    if (this.loadingPromises.has(id)) return this.loadingPromises.get(id);
 
-    Promise.all([
-      loadOne('male', '/models/suit_men.glb'),
-      loadOne('female', '/models/suit_women.glb')
-    ]).then(() => {
-      this.modelsLoaded = Boolean(this.templates.male || this.templates.female);
-      if (this.modelsLoaded) {
-        // 模型載入完成後立刻將場上選手、首頁預覽角色與 4 位現場觀眾全面升級為真實骨骼網格！
-        if (this.pendingMembers.length > 0) {
-          this.syncMembers(this.pendingMembers, this.pendingModeId, true);
+    const spec = CHARACTER_CATALOG[id];
+    const p = new Promise((resolve) => {
+      this.loader.load(
+        spec.url,
+        (gltf) => {
+          this.templates[id] = gltf.scene;
+          this.onModelReady(id);
+          resolve(gltf.scene);
+        },
+        undefined,
+        (err) => {
+          console.warn(`[AvatarManager3D] Failed to load ${spec.url}:`, err);
+          resolve(null);
         }
-        if (this.showcaseOpts) {
-          this.setShowcaseAvatar(this.showcaseOpts, true);
-        }
-        this.initClubAudience();
-      }
+      );
     });
+    this.loadingPromises.set(id, p);
+    return p;
   }
 
-  getSuitTexture(hexColor) {
-    if (this.suitTexCache.has(hexColor)) return this.suitTexCache.get(hexColor);
-    const c = document.createElement('canvas');
-    c.width = 256;
-    c.height = 256;
-    const ctx = c.getContext('2d');
-    ctx.fillStyle = hexColor;
-    ctx.fillRect(0, 0, 256, 256);
-    ctx.strokeStyle = 'rgba(255,255,255,0.045)';
-    ctx.lineWidth = 1;
-    for (let i = -256; i < 512; i += 5) {
-      ctx.beginPath();
-      ctx.moveTo(i, 0);
-      ctx.lineTo(i + 256, 256);
-      ctx.stroke();
-    }
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(4, 4);
-    this.suitTexCache.set(hexColor, tex);
-    return tex;
+  preloadCoreModels() {
+    // 優先極速載入首頁主角 James 與吧檯前排兩位 VIP 觀眾（Marcus、Olivia），讓首頁 1 秒內全員秒現！
+    // 其餘 3 位寫實角色延遲背景預載，絕不拖慢首頁啟動與開局幀率！
+    this.ensureModelLoaded('james');
+    setTimeout(() => this.ensureModelLoaded('marcus'), 180);
+    setTimeout(() => this.ensureModelLoaded('olivia'), 360);
+    setTimeout(() => this.ensureModelLoaded('kenji'), 1600);
+    setTimeout(() => this.ensureModelLoaded('daniel'), 2200);
+    setTimeout(() => this.ensureModelLoaded('sophia'), 2800);
   }
 
-  getSuitNormalTexture() {
-    if (this.suitNormalTex) return this.suitNormalTex;
-    const size = 256;
-    const c = document.createElement('canvas');
-    c.width = size;
-    c.height = size;
-    const ctx = c.getContext('2d');
-    const img = ctx.createImageData(size, size);
-    const d = img.data;
-    for (let y = 0; y < size; y++) {
-      for (let x = 0; x < size; x++) {
-        const diag = ((x + y) % 6) / 6;
-        const rib = Math.sin(diag * Math.PI * 2) * 14;
-        const cross = Math.sin(((x - y + 512) % 4) / 4 * Math.PI * 2) * 5;
-        const idx = (y * size + x) * 4;
-        d[idx]     = Math.max(0, Math.min(255, Math.round(128 + rib)));
-        d[idx + 1] = Math.max(0, Math.min(255, Math.round(128 - rib * 0.8 + cross)));
-        d[idx + 2] = 248;
-        d[idx + 3] = 255;
-      }
+  onModelReady(charId) {
+    if (this.showcaseOpts && resolveCharacterId(this.showcaseOpts) === charId) {
+      this.setShowcaseAvatar(this.showcaseOpts, true);
     }
-    ctx.putImageData(img, 0, 0);
-    const tex = new THREE.CanvasTexture(c);
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(5, 5);
-    this.suitNormalTex = tex;
-    return tex;
+    if (this.pendingMembers.length > 0) {
+      const needsUpgrade = this.pendingMembers.some(m => resolveCharacterId(m) === charId);
+      if (needsUpgrade) this.syncMembers(this.pendingMembers, this.pendingModeId, true);
+    }
+    if (['marcus', 'olivia', 'daniel', 'kenji'].includes(charId)) {
+      this.initClubAudience();
+    }
   }
 
   /**
-   * 建構真實 3D 骨骼西裝角色（支援男／女西裝、羊毛法線質感、領帶絲帶色、4 款禮帽與細框墨鏡！）
+   * 建構真實 80 骨寫實正裝 3D 角色（含精準 Head 掛點：自由切換不戴帽／4 款紳士帽＋弧面金框雷朋墨鏡！）
    */
   createRiggedAvatar(member, isAudience = false) {
     const idx = member.colorIndex || 0;
-    const bodyType = member.bodyType === 'female' ? 'female' : 'male';
+    const charId = resolveCharacterId(member);
+    const spec = CHARACTER_CATALOG[charId] || CHARACTER_CATALOG.james;
     const palette = AVATAR_PALETTE[idx % AVATAR_PALETTE.length];
+
     const root = new THREE.Group();
     const worldAuxGroup = new THREE.Group();
 
-    const template = this.templates[bodyType] || this.templates.male || this.templates.female;
+    const template = this.templates[charId] || null;
+    if (!template) this.ensureModelLoaded(charId);
+
     const modelWrap = new THREE.Group();
-    // Quaternius GLB 預設面向 +Z，轉 +90° 後精準對齊本系統 +X 正前方！
-    modelWrap.rotation.y = Math.PI / 2;
-    const targetScale = bodyType === 'female' ? 0.94 : 0.98;
-    modelWrap.scale.setScalar(targetScale);
     root.add(modelWrap);
 
     const bones = {};
     const bindQuats = new Map();
     const fingerBonesL = [];
     const fingerBonesR = [];
-    let headAccessories = null;
-    let hatGroup = null;
     let chalkRubCube = null;
     let chalkCueMesh = null;
+    let baseGroundOffset = 0;
 
-    const suitHex = SUIT_COLORS[idx % SUIT_COLORS.length];
-    const suitMat = new THREE.MeshStandardMaterial({
-      map: this.getSuitTexture(suitHex),
-      normalMap: this.getSuitNormalTexture(),
-      normalScale: new THREE.Vector2(0.42, 0.42),
-      roughness: 0.72,
-      metalness: 0.06
-    });
     const accentSilkMat = new THREE.MeshStandardMaterial({
       color: palette.vest,
       roughness: 0.34,
       metalness: 0.16
     });
-    const shirtMat = new THREE.MeshStandardMaterial({ color: '#ece9e2', roughness: 0.58 });
-    const skinMat = new THREE.MeshStandardMaterial({ color: SKIN_TONES[idx % SKIN_TONES.length], roughness: 0.50, metalness: 0.02 });
-    const shoeMat = new THREE.MeshPhysicalMaterial({ color: '#141418', roughness: 0.22, metalness: 0.14, clearcoat: 0.65 });
     const brassMat = new THREE.MeshStandardMaterial({ color: '#e6b84c', metalness: 0.90, roughness: 0.18 });
-    const hatMat = new THREE.MeshStandardMaterial({ color: '#1a1c22', roughness: 0.62, metalness: 0.08 });
-    const glassesMat = new THREE.MeshPhysicalMaterial({
-      color: '#08090d', roughness: 0.08, metalness: 0.35, clearcoat: 1.0, clearcoatRoughness: 0.05
-    });
-    const gunmetalMat = new THREE.MeshStandardMaterial({ color: '#333a45', metalness: 0.85, roughness: 0.22 });
+    const hatMat = new THREE.MeshStandardMaterial({ color: '#181a20', roughness: 0.56, metalness: 0.08 });
 
     if (template) {
       const clone = SkeletonUtils.clone(template);
+      const hideExtra = new Set(['Shoes', 'Skin_shirt', 'Skin_tee', 'Top_shirt', 'Top_tee', 'Trousers']);
+      let hasFormal = false;
+      clone.traverse((o) => { if (o.name === 'Outfit_formal') hasFormal = true; });
+      if (hasFormal) {
+        hideExtra.add('Outfit_original');
+        hideExtra.add('Skin_original');
+      }
+
+      let headMeshRef = null;
       clone.traverse((obj) => {
+        if (hideExtra.has(obj.name)) {
+          obj.visible = false;
+          return;
+        }
         if (obj.isBone) {
+          const clean = obj.name.replace(/^mixamorig:?/i, '').replace(/[._]/g, '');
           bones[obj.name] = obj;
-          // Three.js GLTFLoader 會自動把骨骼名稱的點號移除或轉底線（例：UpperArm.L -> UpperArmL / UpperArm_L）
-          // 同時註冊原始名稱、無符號名稱與帶點名稱，確保所有左右臂／腿／手指 IK 100% 精準命中！
-          const clean = obj.name.replace(/[._]/g, '');
           bones[clean] = obj;
-          if (/([LR])$/.test(clean)) {
-            bones[`${clean.slice(0, -1)}.${clean.slice(-1)}`] = obj;
-          }
           bindQuats.set(obj, obj.quaternion.clone());
-          if (/^(Index|Middle|Ring|Pinky|Thumb)\d+[._]?L$/.test(obj.name)) fingerBonesL.push(obj);
-          if (/^(Index|Middle|Ring|Pinky|Thumb)\d+[._]?R$/.test(obj.name)) fingerBonesR.push(obj);
+          if (/^LeftHand(Thumb|Index|Middle|Ring|Pinky)[123]$/.test(clean)) fingerBonesL.push({ bone: obj, name: clean });
+          if (/^RightHand(Thumb|Index|Middle|Ring|Pinky)[123]$/.test(clean)) fingerBonesR.push({ bone: obj, name: clean });
         }
         if (obj.isMesh) {
-          obj.castShadow = true;
+          if (obj.name === 'Body' || /head/i.test(obj.name)) headMeshRef = obj;
+          obj.castShadow = !isAudience;
           obj.receiveShadow = true;
           obj.frustumCulled = false;
-
-          const remapMat = (m) => {
-            if (!m) return m;
-            const n = (m.name || '').toLowerCase();
-            if (n === 'suit' || (bodyType === 'female' && n === 'black')) return suitMat;
-            if (n === 'tie') return accentSilkMat;
-            if (n === 'white') return shirtMat;
-            if (n === 'skin') return skinMat;
-            if (n === 'black' || n === 'brown') return shoeMat;
-            const clonedMat = m.clone();
-            if (clonedMat.isMeshStandardMaterial) {
-              clonedMat.roughness = Math.max(0.4, clonedMat.roughness);
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of mats) {
+            if (!m) continue;
+            if (m.name && /opacity|hair/i.test(m.name)) {
+              m.alphaTest = 0.28;
+              m.depthWrite = true;
+              m.side = THREE.DoubleSide;
+            } else {
+              // 不透明西裝與皮膚改單面渲染（GPU 著色量直接減半、幀率翻倍且畫質 100% 不變！）
+              m.side = THREE.FrontSide;
             }
-            return clonedMat;
-          };
-
-          if (Array.isArray(obj.material)) {
-            obj.material = obj.material.map(remapMat);
-          } else {
-            obj.material = remapMat(obj.material);
           }
         }
       });
+
+      // 標準化身高（男 ~1.78m、女 ~1.68m）、面向 +X 正前方、雙腳精準貼地 y = 0！
+      clone.updateMatrixWorld(true);
+      const rawBox = new THREE.Box3().setFromObject(clone);
+      const rawH = Math.max(0.2, rawBox.max.y - rawBox.min.y);
+      const sc = spec.height / rawH;
+      clone.scale.setScalar(sc);
+      clone.rotation.y = Math.PI / 2; // Mixamo +Z → 遊戲世界 +X 正前方！
+      clone.updateMatrixWorld(true);
+
+      const alignedBox = new THREE.Box3().setFromObject(clone);
+      baseGroundOffset = -alignedBox.min.y;
+      clone.position.y = baseGroundOffset;
       modelWrap.add(clone);
+      root.updateMatrixWorld(true);
 
-      // 綁定禮帽與窄框黑道墨鏡到真實 Head 骨骼上（縮放 0.01 抵銷 CharacterArmature 的 100 倍縮放！）
+      // 透過 Three.js bones.Head.attach() 自動轉換至精準世界公尺座標，讓帽子與弧面雷朋墨鏡對齊每位角色的五官！
       if (bones.Head) {
-        headAccessories = new THREE.Group();
-        headAccessories.scale.setScalar(0.01);
-        bones.Head.add(headAccessories);
+        const headBox = headMeshRef ? new THREE.Box3().setFromObject(headMeshRef) : new THREE.Box3().setFromObject(clone);
+        const skullTopY = Math.min(alignedBox.max.y + baseGroundOffset, headBox.max.y);
+        const faceFrontX = headBox.max.x;
+        const headCenterX = (headBox.min.x + headBox.max.x) * 0.5;
+        const headCenterZ = (headBox.min.z + headBox.max.z) * 0.5;
 
-        // 貼臉窄框雙橋黑道墨鏡（依據實機特寫校正至精準蓋住雙眼高度，絕不偏高在額頭！）
-        if (!isAudience || idx % 2 === 0) {
-          const glasses = new THREE.Group();
-          glasses.position.set(
-            0,
-            bodyType === 'female' ? 0.124 : 0.128,
-            bodyType === 'female' ? 0.166 : 0.180
-          );
-          const templeX = bodyType === 'female' ? 0.080 : 0.090;
-          for (const s of [-1, 1]) {
-            const frame = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.036, 0.012), gunmetalMat);
-            frame.position.set(s * 0.045, 0, 0);
-            frame.rotation.y = s * 0.14;
-            const lens = new THREE.Mesh(new THREE.BoxGeometry(0.050, 0.029, 0.014), glassesMat);
-            lens.position.set(s * 0.045, 0, 0.002);
-            lens.rotation.y = s * 0.14;
-            const temple = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.006, 0.145), brassMat);
-            temple.position.set(s * templeX, 0.006, -0.070);
-            glasses.add(frame, lens, temple);
+        const hatStyle = isAudience ? 'none' : (member.hatStyle || 'none');
+        const wantGlasses = !isAudience && member.glasses === 'noir';
+
+        if (hatStyle !== 'none' || wantGlasses) {
+          const headMount = new THREE.Group();
+          // 在 root 空間（+X 正前、+Y 朝上、+Z 右側、1 單位 = 1 公尺）精準就位後直接 attach 到 Head 骨！
+          headMount.position.set(headCenterX, skullTopY, headCenterZ);
+          root.add(headMount);
+          root.updateMatrixWorld(true);
+
+          if (wantGlasses) {
+            const shades = this.buildCurvedSunglasses();
+            // 依據實測頭骨頂部至眼窩距離精準貼臉（面向 +X！）
+            const eyeDrop = spec.isFemale ? 0.118 : 0.115;
+            const frontOff = Math.max(0.068, (faceFrontX - headCenterX) - 0.012);
+            shades.position.set(frontOff, -eyeDrop, 0);
+            headMount.add(shades);
           }
-          const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.006, 0.010), brassMat);
-          bridge.position.set(0, 0.008, 0.005);
-          glasses.add(bridge);
-          headAccessories.add(glasses);
-        }
 
-        // 四款可替換精品紳士帽（含👑 金邊傳奇高帽，精準貼合額頭與髮線中心！）
-        const hatStyle = member.hatStyle || 'fedora';
-        if (!isAudience || idx === 0) {
-          hatGroup = this.buildHatMesh(hatStyle, hatMat, accentSilkMat, brassMat);
-          hatGroup.position.set(
-            0,
-            bodyType === 'female' ? 0.228 : 0.240,
-            bodyType === 'female' ? 0.030 : 0.038
-          );
-          hatGroup.rotation.x = -0.05;
-          headAccessories.add(hatGroup);
+          if (hatStyle !== 'none') {
+            const hat = this.buildHatMesh(hatStyle, hatMat, accentSilkMat, brassMat);
+            hat.position.set(0.005, spec.isFemale ? -0.042 : -0.046, 0);
+            hat.rotation.z = 0.07; // 紳士帽微向前壓低帽簷，帥氣有型！
+            headMount.add(hat);
+          }
+
+          bones.Head.attach(headMount);
         }
       }
 
-      // 擦巧克 3D 藍巧克塊（綁定在右手骨）與左手豎立球桿（綁定在左手骨）
-      if (bones['Hand.R']) {
+      // 擦巧克 3D 藍巧克塊（右手）與豎立球桿（左手）
+      if (bones.RightHand) {
         chalkRubCube = new THREE.Mesh(
-          new THREE.BoxGeometry(0.00028, 0.00028, 0.00028),
+          new THREE.BoxGeometry(0.024, 0.024, 0.024),
           new THREE.MeshStandardMaterial({ color: '#1d76d2', roughness: 0.88 })
         );
-        chalkRubCube.position.set(0, 0.0009, 0.0002);
+        const rHandPos = new THREE.Vector3();
+        bones.RightHand.getWorldPosition(rHandPos);
+        chalkRubCube.position.copy(rHandPos).add(new THREE.Vector3(0, -0.04, 0));
         chalkRubCube.visible = false;
-        bones['Hand.R'].add(chalkRubCube);
+        root.add(chalkRubCube);
+        root.updateMatrixWorld(true);
+        bones.RightHand.attach(chalkRubCube);
       }
-      if (bones['Hand.L']) {
+      if (bones.LeftHand) {
         chalkCueMesh = new THREE.Group();
-        chalkCueMesh.scale.setScalar(0.01);
         const cShaft = new THREE.Mesh(
           new THREE.CylinderGeometry(0.006, 0.011, 1.12, 12),
           new THREE.MeshStandardMaterial({ color: '#e2c598', roughness: 0.25 })
         );
-        cShaft.position.y = -0.40;
+        cShaft.position.y = -0.36;
         const cTip = new THREE.Mesh(
           new THREE.CylinderGeometry(0.006, 0.006, 0.014, 10),
           new THREE.MeshStandardMaterial({ color: '#2b73bd', roughness: 0.85 })
         );
-        cTip.position.y = 0.165;
+        cTip.position.y = 0.205;
         chalkCueMesh.add(cShaft, cTip);
+        const lHandPos = new THREE.Vector3();
+        bones.LeftHand.getWorldPosition(lHandPos);
+        chalkCueMesh.position.copy(lHandPos);
         chalkCueMesh.visible = false;
-        bones['Hand.L'].add(chalkCueMesh);
+        root.add(chalkCueMesh);
+        root.updateMatrixWorld(true);
+        bones.LeftHand.attach(chalkCueMesh);
       }
     }
 
-    // 復古黃銅十字架桿器（遠球自動部署！）
+    // 復古黃銅十字架桿器（僅於超遠球路自動部署！）
     const restGroup = new THREE.Group();
     const restWoodMat = new THREE.MeshStandardMaterial({ color: '#3b2114', roughness: 0.36 });
     const restShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.010, 1.15, 10), restWoodMat);
@@ -316,17 +295,17 @@ export class AvatarManager3D {
     restGroup.visible = false;
     worldAuxGroup.add(restGroup);
 
-    // 浮動名牌與嘲諷漫畫氣泡（場邊觀眾不需要名牌）
+    // 浮動名牌與嘲諷漫畫氣泡（場邊 VIP 觀眾不顯示名牌）
     let nameplate = null;
     let tauntBubble = null;
     if (!isAudience) {
       nameplate = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: true }));
-      nameplate.position.set(0, 2.08, 0);
+      nameplate.position.set(0, 2.04, 0);
       nameplate.scale.set(0.48, 0.125, 1);
       root.add(nameplate);
 
       tauntBubble = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: false }));
-      tauntBubble.position.set(0.06, 2.05, -0.44);
+      tauntBubble.position.set(0.06, 2.02, -0.44);
       tauntBubble.scale.set(0.84, 0.26, 1);
       tauntBubble.visible = false;
       root.add(tauntBubble);
@@ -336,7 +315,8 @@ export class AvatarManager3D {
       id: member.id,
       name: member.name,
       role: member.role,
-      bodyType,
+      charId,
+      isFemale: spec.isFemale,
       slotIndex: idx,
       isAI: Boolean(member.isAI),
       isAudience,
@@ -348,7 +328,6 @@ export class AvatarManager3D {
       bindQuats,
       fingerBonesL,
       fingerBonesR,
-      hatGroup,
       restGroup,
       chalkRubCube,
       chalkCueMesh,
@@ -389,87 +368,145 @@ export class AvatarManager3D {
     return entry;
   }
 
+  /**
+   * 圓滑金框弧面雷朋墨鏡（ExtrudeGeometry 柔角鏡片＋細金鏡架，徹底零方塊感，面向 +X！）
+   */
+  buildCurvedSunglasses() {
+    const g = new THREE.Group();
+    const lensMat = new THREE.MeshPhysicalMaterial({
+      color: '#080a0f', roughness: 0.05, metalness: 0.35, clearcoat: 1.0, clearcoatRoughness: 0.04
+    });
+    const rimMat = new THREE.MeshStandardMaterial({ color: '#d4ae5a', metalness: 0.92, roughness: 0.16 });
+
+    const shape = new THREE.Shape();
+    shape.moveTo(-0.023, 0.011);
+    shape.quadraticCurveTo(0, 0.015, 0.023, 0.010);
+    shape.quadraticCurveTo(0.025, -0.004, 0.014, -0.014);
+    shape.quadraticCurveTo(0, -0.017, -0.016, -0.012);
+    shape.quadraticCurveTo(-0.025, -0.002, -0.023, 0.011);
+
+    const lensGeo = new THREE.ExtrudeGeometry(shape, {
+      depth: 0.0022, bevelEnabled: true, bevelThickness: 0.001, bevelSize: 0.001, bevelSegments: 3
+    });
+    lensGeo.center();
+
+    // 建於 +Z 局部座標，再旋轉 +90° 對準 headMount 的 +X 正前方！
+    const inner = new THREE.Group();
+    inner.rotation.y = Math.PI / 2;
+
+    for (const s of [-1, 1]) {
+      const lens = new THREE.Mesh(lensGeo, lensMat);
+      lens.position.set(s * 0.031, 0, 0.002);
+      lens.rotation.y = s * -0.14;
+
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.021, 0.0015, 8, 28), rimMat);
+      rim.scale.set(1.12, 0.72, 1);
+      rim.position.set(s * 0.031, 0, 0.0015);
+      rim.rotation.y = s * -0.14;
+
+      const temple = new THREE.Mesh(new THREE.CylinderGeometry(0.0014, 0.0014, 0.125, 8), rimMat);
+      temple.rotation.x = Math.PI / 2;
+      temple.position.set(s * 0.060, 0.004, -0.060);
+
+      inner.add(lens, rim, temple);
+    }
+
+    const bridge = new THREE.Mesh(new THREE.TorusGeometry(0.011, 0.0014, 6, 16, Math.PI), rimMat);
+    bridge.position.set(0, 0.004, 0.005);
+    inner.add(bridge);
+
+    g.add(inner);
+    return g;
+  }
+
+  /**
+   * 4 款精品立體紳士帽（費多拉禮帽、英倫高筒帽、復古鴨舌帽、👑 金邊傳奇帽；朝向 +X！）
+   */
   buildHatMesh(hatStyle, hatMat, accentSilkMat, brassMat) {
+    const outer = new THREE.Group();
     const hatGroup = new THREE.Group();
+    hatGroup.rotation.y = Math.PI / 2; // 內部以 +Z 為前方，轉至 +X！
+
     if (hatStyle === 'tophat' || hatStyle === 'gold_tophat') {
       const isGold = hatStyle === 'gold_tophat';
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.192, 0.014, 32), hatMat);
-      brim.scale.set(0.96, 1, 1.06);
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.158, 0.165, 0.011, 36), hatMat);
+      brim.scale.set(0.95, 1, 1.08);
       brim.castShadow = true;
       hatGroup.add(brim);
 
       if (isGold) {
-        const goldRim = new THREE.Mesh(new THREE.TorusGeometry(0.186, 0.0055, 10, 36), brassMat);
+        const goldRim = new THREE.Mesh(new THREE.TorusGeometry(0.160, 0.0045, 10, 36), brassMat);
         goldRim.rotation.x = Math.PI / 2;
-        goldRim.scale.set(0.96, 1.06, 1);
-        goldRim.position.y = 0.004;
+        goldRim.scale.set(0.95, 1.08, 1);
+        goldRim.position.y = 0.003;
         hatGroup.add(goldRim);
       }
 
       const crownPts = [
-        new THREE.Vector2(0.112, 0.005),
-        new THREE.Vector2(0.106, 0.085),
-        new THREE.Vector2(0.122, 0.210),
-        new THREE.Vector2(0.112, 0.222),
-        new THREE.Vector2(0.001, 0.224)
+        new THREE.Vector2(0.098, 0.004),
+        new THREE.Vector2(0.094, 0.070),
+        new THREE.Vector2(0.106, 0.168),
+        new THREE.Vector2(0.098, 0.178),
+        new THREE.Vector2(0.001, 0.180)
       ];
-      const crown = new THREE.Mesh(new THREE.LatheGeometry(crownPts, 28), hatMat);
-      crown.scale.set(0.95, 1, 1.04);
+      const crown = new THREE.Mesh(new THREE.LatheGeometry(crownPts, 32), hatMat);
+      crown.scale.set(0.94, 1, 1.06);
       crown.castShadow = true;
       hatGroup.add(crown);
 
       const ribbon = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.110, 0.114, 0.038, 28),
+        new THREE.CylinderGeometry(0.096, 0.099, 0.030, 32),
         isGold ? brassMat : accentSilkMat
       );
-      ribbon.scale.set(0.95, 1, 1.04);
-      ribbon.position.y = 0.026;
+      ribbon.scale.set(0.94, 1, 1.06);
+      ribbon.position.y = 0.022;
       hatGroup.add(ribbon);
     } else if (hatStyle === 'flatcap') {
-      const capDome = new THREE.Mesh(new THREE.SphereGeometry(0.128, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.56), hatMat);
-      capDome.scale.set(0.96, 0.66, 1.15);
-      capDome.position.set(0, -0.012, -0.004);
+      const capDome = new THREE.Mesh(new THREE.SphereGeometry(0.114, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.56), hatMat);
+      capDome.scale.set(0.95, 0.64, 1.15);
+      capDome.position.set(0, -0.008, -0.004);
       capDome.castShadow = true;
       hatGroup.add(capDome);
 
-      const visor = new THREE.Mesh(new THREE.CylinderGeometry(0.102, 0.108, 0.011, 20, 1, false, -Math.PI * 0.42, Math.PI * 0.84), hatMat);
-      visor.position.set(0, -0.010, 0.082);
+      const visor = new THREE.Mesh(new THREE.CylinderGeometry(0.090, 0.096, 0.009, 20, 1, false, -Math.PI * 0.42, Math.PI * 0.84), hatMat);
+      visor.position.set(0, -0.006, 0.072);
       visor.rotation.x = 0.14;
       hatGroup.add(visor);
 
-      const trimBand = new THREE.Mesh(new THREE.TorusGeometry(0.116, 0.007, 8, 28), accentSilkMat);
+      const trimBand = new THREE.Mesh(new THREE.TorusGeometry(0.103, 0.0055, 8, 28), accentSilkMat);
       trimBand.rotation.x = Math.PI / 2;
-      trimBand.scale.set(0.94, 1.04, 1);
-      trimBand.position.set(0, -0.008, 0);
+      trimBand.scale.set(0.94, 1.06, 1);
+      trimBand.position.set(0, -0.005, 0);
       hatGroup.add(trimBand);
     } else {
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.200, 0.208, 0.013, 32), hatMat);
-      brim.scale.set(0.96, 1, 1.06);
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.168, 0.175, 0.010, 36), hatMat);
+      brim.scale.set(0.95, 1, 1.08);
       brim.castShadow = true;
       hatGroup.add(brim);
 
       const crownPts = [
-        new THREE.Vector2(0.114, 0.005),
-        new THREE.Vector2(0.108, 0.062),
-        new THREE.Vector2(0.115, 0.132),
-        new THREE.Vector2(0.103, 0.144),
-        new THREE.Vector2(0.001, 0.146)
+        new THREE.Vector2(0.098, 0.004),
+        new THREE.Vector2(0.094, 0.044),
+        new THREE.Vector2(0.088, 0.084),
+        new THREE.Vector2(0.072, 0.094),
+        new THREE.Vector2(0.001, 0.095)
       ];
-      const crown = new THREE.Mesh(new THREE.LatheGeometry(crownPts, 28), hatMat);
-      crown.scale.set(0.95, 1, 1.04);
+      const crown = new THREE.Mesh(new THREE.LatheGeometry(crownPts, 32), hatMat);
+      crown.scale.set(0.94, 1, 1.06);
       crown.castShadow = true;
       hatGroup.add(crown);
 
-      const ribbon = new THREE.Mesh(new THREE.CylinderGeometry(0.112, 0.115, 0.028, 28), accentSilkMat);
-      ribbon.scale.set(0.95, 1, 1.04);
-      ribbon.position.y = 0.022;
+      const ribbon = new THREE.Mesh(new THREE.CylinderGeometry(0.096, 0.099, 0.022, 32), accentSilkMat);
+      ribbon.scale.set(0.94, 1, 1.06);
+      ribbon.position.y = 0.016;
       hatGroup.add(ribbon);
     }
-    return hatGroup;
+    outer.add(hatGroup);
+    return outer;
   }
 
   /**
-   * 3A 首頁右側 60% 即時換裝預覽角色（換男女西裝／禮帽／絲帶色當場即時變身！）
+   * 首頁右側 60% 即時換裝預覽角色（換 5 大寫實正裝角色／帽子／墨鏡當場即時變身！）
    */
   setShowcaseAvatar(opts, forceRebuild = false) {
     this.showcaseOpts = opts ? { ...opts } : null;
@@ -480,21 +517,29 @@ export class AvatarManager3D {
       }
       return;
     }
-    const key = `${opts.bodyType || 'male'}::${opts.hatStyle || 'fedora'}::${opts.colorIndex ?? 0}::${this.modelsLoaded}`;
+    const charId = resolveCharacterId(opts);
+    const hasModel = Boolean(this.templates[charId]);
+    const key = `${charId}::${opts.hatStyle || 'none'}::${opts.glasses || 'off'}::${opts.colorIndex ?? 0}::${hasModel}`;
     if (!forceRebuild && this.showcaseEntry && this.showcaseEntry.styleKey === key) return;
 
     if (this.showcaseEntry) {
       this.group.remove(this.showcaseEntry.root, this.showcaseEntry.worldAuxGroup);
       this.showcaseEntry = null;
     }
+    if (!hasModel) {
+      this.ensureModelLoaded(charId);
+      return;
+    }
     const entry = this.createRiggedAvatar({
       id: '__showcase__',
       name: '',
       role: 'spectator',
-      bodyType: opts.bodyType || 'male',
-      hatStyle: opts.hatStyle || 'fedora',
+      characterId: charId,
+      hatStyle: opts.hatStyle || 'none',
+      glasses: opts.glasses || 'off',
       colorIndex: opts.colorIndex ?? 0
-    }, true);
+    }, false);
+    if (entry.nameplate) entry.nameplate.visible = false;
     entry.styleKey = key;
     entry.currentX = 1.48;
     entry.currentZ = -1.06;
@@ -506,23 +551,21 @@ export class AvatarManager3D {
   }
 
   /**
-   * 在酒館吧檯與真皮沙發旁部署 4 位 3D 俱樂部現場觀眾（追球觀賽＋進好球舉手鼓掌歡呼！）
+   * 在酒館吧檯與沙發區部署 4 位獨立寫實正裝 3D VIP 觀眾（全員西裝正裝・追球轉頭・進球舉手鼓掌歡呼！）
    */
   initClubAudience() {
-    for (const a of this.audience) {
-      this.group.remove(a.root, a.worldAuxGroup);
-    }
-    this.audience = [];
-    if (!this.modelsLoaded) return;
-
     const specs = [
-      { id: 'aud_1', bodyType: 'male',   hatStyle: 'fedora',  colorIndex: 1, x: -3.25, z: -2.45 },
-      { id: 'aud_2', bodyType: 'female', hatStyle: 'fedora',  colorIndex: 3, x: -1.15, z: -2.75 },
-      { id: 'aud_3', bodyType: 'male',   hatStyle: 'flatcap', colorIndex: 2, x:  2.55, z: -2.65 },
-      { id: 'aud_4', bodyType: 'female', hatStyle: 'fedora',  colorIndex: 4, x: -3.55, z:  1.75 }
+      { id: 'aud_1', characterId: 'marcus', colorIndex: 1, x: -3.25, z: -2.45 },
+      { id: 'aud_2', characterId: 'olivia', colorIndex: 3, x: -1.15, z: -2.75 },
+      { id: 'aud_3', characterId: 'daniel', colorIndex: 2, x:  2.55, z: -2.65 },
+      { id: 'aud_4', characterId: 'kenji',  colorIndex: 4, x: -3.55, z:  1.75 }
     ];
+
+    const existingIds = new Set(this.audience.map(a => a.id));
     for (const sp of specs) {
-      const entry = this.createRiggedAvatar({ ...sp, name: '', role: 'spectator' }, true);
+      if (existingIds.has(sp.id)) continue;
+      if (!this.templates[sp.characterId]) continue;
+      const entry = this.createRiggedAvatar({ ...sp, name: '', role: 'spectator', hatStyle: 'none', glasses: 'off' }, true);
       entry.currentX = sp.x;
       entry.currentZ = sp.z;
       entry.currentYaw = Math.atan2(-sp.z, -sp.x);
@@ -533,13 +576,10 @@ export class AvatarManager3D {
     }
   }
 
-  /**
-   * 觸發全場 4 位 3D 觀眾現場鼓掌歡呼或惋惜反應！
-   */
   triggerAudienceCheer(kind = 'light') {
     const dur = kind === 'big' ? 2.6 : (kind === 'ooh' ? 1.35 : 1.65);
     this.audience.forEach((a, i) => {
-      if (kind === 'light' && i === 3) return; // 普通進球 3 位優雅鼓掌，更自然真實！
+      if (kind === 'light' && i === 3) return;
       a.cheerKind = kind;
       a.cheerTimer = dur;
     });
@@ -560,7 +600,9 @@ export class AvatarManager3D {
 
     for (const m of members) {
       let entry = this.avatars.get(m.id);
-      const wantStyleKey = `${m.bodyType || 'male'}::${m.colorIndex ?? 0}::${m.hatStyle || 'fedora'}::${this.modelsLoaded}`;
+      const charId = resolveCharacterId(m);
+      const hasModel = Boolean(this.templates[charId]);
+      const wantStyleKey = `${charId}::${m.colorIndex ?? 0}::${m.hatStyle || 'none'}::${m.glasses || 'off'}::${hasModel}`;
       if (entry && (forceRebuild || entry.styleKey !== wantStyleKey)) {
         const savedPose = {
           x: entry.currentX, z: entry.currentZ, yaw: entry.currentYaw,
@@ -576,7 +618,7 @@ export class AvatarManager3D {
         entry = this.createRiggedAvatar(m, false);
         entry.styleKey = wantStyleKey;
         const rawPose = m.avatar || { x: 0, z: 1.5, yaw: -Math.PI / 2, pitch: -0.24, eyeY: 1.56, moving: false };
-        const safe = clampAvatarPosition(rawPose.x, rawPose.z, modeId, 0.52);
+        const safe = clampAvatarPosition(rawPose.x, rawPose.z, modeId, 0.50);
         entry.currentX = safe.x;
         entry.currentZ = safe.z;
         entry.currentYaw = rawPose.yaw;
@@ -593,7 +635,7 @@ export class AvatarManager3D {
         this.avatars.set(m.id, entry);
       } else {
         if (m.avatar) {
-          const safe = clampAvatarPosition(m.avatar.x, m.avatar.z, modeId, 0.52);
+          const safe = clampAvatarPosition(m.avatar.x, m.avatar.z, modeId, 0.50);
           entry.targetX = safe.x;
           entry.targetZ = safe.z;
           entry.targetYaw = m.avatar.yaw;
@@ -613,7 +655,7 @@ export class AvatarManager3D {
   applyRemotePose(pose, modeId = 'nineball') {
     const entry = this.avatars.get(pose.id);
     if (!entry) return;
-    const safe = clampAvatarPosition(pose.x, pose.z, modeId, 0.52);
+    const safe = clampAvatarPosition(pose.x, pose.z, modeId, 0.50);
     entry.targetX = safe.x;
     entry.targetZ = safe.z;
     entry.targetYaw = pose.yaw;
@@ -715,6 +757,9 @@ export class AvatarManager3D {
     entry.tauntBubble.material.needsUpdate = true;
   }
 
+  /**
+   * 精算 40° 側身擊球站位：向左微讓 23cm 配合髖部外開，讓球桿 100% 順西裝右側外側滑過絕不穿衣！
+   */
   computeShooterStance(cueX, cueZ, angle, modeId) {
     const mode = GAME_MODES[modeId] || GAME_MODES.nineball;
     const blockX = mode.table.length / 2 + 0.44;
@@ -724,8 +769,8 @@ export class AvatarManager3D {
     const lx = Math.sin(angle);
     const lz = -Math.cos(angle);
 
-    let dist = 0.94;
-    const sideOffset = 0.22;
+    let dist = 0.96;
+    const sideOffset = 0.23;
     let px = cueX + bx * dist + lx * sideOffset;
     let pz = cueZ + bz * dist + lz * sideOffset;
 
@@ -738,13 +783,13 @@ export class AvatarManager3D {
       if (bz > 1e-5) tExit = Math.min(tExit, (blockZ - oz) / bz);
       if (bz < -1e-5) tExit = Math.min(tExit, (-blockZ - oz) / bz);
       if (Number.isFinite(tExit) && tExit > dist) {
-        dist = Math.min(tExit + 0.08, 2.35);
+        dist = Math.min(tExit + 0.06, 2.35);
         px = ox + bx * dist;
         pz = oz + bz * dist;
       }
     }
 
-    const clamped = clampAvatarPosition(px, pz, modeId, 0.50);
+    const clamped = clampAvatarPosition(px, pz, modeId, 0.44);
     return { x: clamped.x, z: clamped.z, yaw: angle };
   }
 
@@ -774,12 +819,10 @@ export class AvatarManager3D {
     return { mid, end };
   }
 
-  /**
-   * 世界空間骨骼精準對向工具：無視 Blender/Mixamo 局部軸向差異，將 bone → childBone 精準旋轉指向 targetWorldPos！
-   */
   aimBoneToWorld(bone, childBone, targetWorldPos) {
     if (!bone || !childBone || !bone.parent) return;
-    bone.updateMatrixWorld(true);
+    bone.updateWorldMatrix(true, false);
+    childBone.updateWorldMatrix(false, false);
     const bPos = new THREE.Vector3();
     const cPos = new THREE.Vector3();
     bone.getWorldPosition(bPos);
@@ -794,20 +837,17 @@ export class AvatarManager3D {
     bone.getWorldQuaternion(TEMP_Q2);
     bone.parent.getWorldQuaternion(TEMP_Q3);
     bone.quaternion.copy(TEMP_Q3.invert().multiply(TEMP_Q1).multiply(TEMP_Q2));
-    bone.updateMatrixWorld(true);
+    bone.updateWorldMatrix(false, true);
   }
 
-  /**
-   * 繞世界座標軸旋轉單一骨骼（於其初始綁定姿態之上平順疊加前傾、側身與轉頭！）
-   */
   applyWorldAxisRotation(bone, axisWorld, angleRad) {
     if (!bone || !bone.parent || Math.abs(angleRad) < 1e-5) return;
-    bone.updateMatrixWorld(true);
+    bone.updateWorldMatrix(true, false);
     TEMP_Q1.setFromAxisAngle(axisWorld, angleRad);
     bone.getWorldQuaternion(TEMP_Q2);
     bone.parent.getWorldQuaternion(TEMP_Q3);
     bone.quaternion.copy(TEMP_Q3.invert().multiply(TEMP_Q1).multiply(TEMP_Q2));
-    bone.updateMatrixWorld(true);
+    bone.updateWorldMatrix(false, true);
   }
 
   resetEntryBindPose(entry) {
@@ -816,11 +856,15 @@ export class AvatarManager3D {
     }
   }
 
-  solveArmIK(entry, side, targetWorld, poleWorld, fingerPose = 'neutral') {
+  /**
+   * 80 骨 Mixamo 雙臂 2-Bone IK（支援 Open Bridge 手掌平貼、內扣握桿、以及站立掌心自然內收！）
+   */
+  solveArmIK(entry, side, targetWorld, poleWorld, fingerPose = 'neutral', twistRad = 0, wristLiftAxis = null, wristLiftRad = 0) {
     const b = entry.bones;
-    const upper = b[`UpperArm.${side}`];
-    const lower = b[`LowerArm.${side}`];
-    const hand = b[`Hand.${side}`];
+    const prefix = side === 'L' ? 'Left' : 'Right';
+    const upper = b[`${prefix}Arm`];
+    const lower = b[`${prefix}ForeArm`];
+    const hand = b[`${prefix}Hand`];
     if (!upper || !lower || !hand) return;
 
     upper.updateMatrixWorld(true);
@@ -831,35 +875,53 @@ export class AvatarManager3D {
     lower.getWorldPosition(p1);
     hand.getWorldPosition(p2);
 
-    const L1 = Math.max(0.12, p0.distanceTo(p1));
-    const L2 = Math.max(0.12, p1.distanceTo(p2));
+    const L1 = Math.max(0.14, p0.distanceTo(p1));
+    const L2 = Math.max(0.14, p1.distanceTo(p2));
     const pts = this.solveTwoBonePoints(p0, targetWorld, poleWorld, L1, L2);
 
     this.aimBoneToWorld(upper, lower, pts.mid);
     this.aimBoneToWorld(lower, hand, pts.end);
 
-    // 真實五指關節姿態（張指 Open Bridge / 曲指握桿 / 自然放鬆！）
+    // 沿小臂軸線旋轉手腕／前臂（讓站立掌心自然朝內貼大腿，或架桿掌心平貼桌布！）
+    if (Math.abs(twistRad) > 1e-4) {
+      const foreDir = TEMP_V4.subVectors(pts.end, pts.mid);
+      if (foreDir.lengthSq() > 1e-6) {
+        foreDir.normalize();
+        this.applyWorldAxisRotation(lower, foreDir, twistRad);
+      }
+    }
+
+    if (wristLiftAxis && Math.abs(wristLiftRad) > 1e-4) {
+      this.applyWorldAxisRotation(hand, wristLiftAxis, wristLiftRad);
+    }
+
+    // 80 骨真實五指姿態（AvatarStudio Mixamo：右手 +Z 內扣包死球桿、左手 -Z 內扣！）
     const fingers = side === 'L' ? entry.fingerBonesL : entry.fingerBonesR;
-    for (const fb of fingers) {
+    const curlSign = side === 'R' ? 1 : -1;
+    for (const { bone: fb, name } of fingers) {
       const baseQ = entry.bindQuats.get(fb);
       if (!baseQ) continue;
       fb.quaternion.copy(baseQ);
       if (fingerPose === 'grip') {
-        fb.rotateX(0.72);
+        if (name.includes('Thumb')) fb.rotateZ(curlSign * 0.42);
+        else fb.rotateZ(curlSign * 0.88);
       } else if (fingerPose === 'open_bridge') {
-        if (fb.name.startsWith('Thumb')) fb.rotateZ(side === 'L' ? -0.35 : 0.35);
-        else fb.rotateX(-0.12);
+        if (name.includes('Thumb')) fb.rotateZ(curlSign * 0.20);
+        else fb.rotateZ(curlSign * 0.14);
       } else {
-        fb.rotateX(0.18);
+        // 站立／走動：五指微微自然向內曲放，徹底告別僵硬張掌！
+        if (name.includes('Thumb')) fb.rotateZ(curlSign * 0.12);
+        else fb.rotateZ(curlSign * 0.24);
       }
     }
   }
 
   solveLegIK(entry, side, footTargetWorld, kneePoleWorld) {
     const b = entry.bones;
-    const upper = b[`UpperLeg.${side}`];
-    const lower = b[`LowerLeg.${side}`];
-    const foot = b[`Foot.${side}`];
+    const prefix = side === 'L' ? 'Left' : 'Right';
+    const upper = b[`${prefix}UpLeg`];
+    const lower = b[`${prefix}Leg`];
+    const foot = b[`${prefix}Foot`];
     if (!upper || !lower || !foot) return;
 
     upper.updateMatrixWorld(true);
@@ -889,7 +951,7 @@ export class AvatarManager3D {
   update(dt, ctx) {
     const now = performance.now();
 
-    // 1. 更新首頁預覽舞台 3D 西裝角色（僅於非球局大廳時顯示！）
+    // 1. 首頁 60% 即時 3D 展示角色
     if (this.showcaseEntry) {
       const showShowcase = Boolean(ctx?.phase === 'lobby' && this.avatars.size === 0);
       this.showcaseEntry.root.visible = showShowcase;
@@ -899,13 +961,15 @@ export class AvatarManager3D {
       }
     }
 
-    // 2. 更新 4 位吧檯／沙發區 3D 俱樂部現場觀眾（追球＋鼓掌歡呼！）
+    // 2. 吧檯與沙發區 4 位寫實正裝 VIP 觀眾（平時靜態呼吸採 24Hz 省電更新，歡呼或球滾動時全速 120Hz 追球鼓掌！）
     for (const aud of this.audience) {
       aud.root.visible = true;
       aud.worldAuxGroup.visible = false;
-      if (aud.hasGLB) {
-        this.updateIdleOrAudiencePose(aud, dt, now, ctx?.balls, false);
-      }
+      if (!aud.hasGLB) continue;
+      const busy = aud.cheerTimer > 0 || ctx?.phase === 'simulating';
+      if (!busy && aud._lastIdleTs && (now - aud._lastIdleTs) < 42) continue;
+      aud._lastIdleTs = now;
+      this.updateIdleOrAudiencePose(aud, dt, now, ctx?.balls, false);
     }
 
     if (!ctx) return;
@@ -971,7 +1035,7 @@ export class AvatarManager3D {
           const popScale = Math.min(1, tauntU * 7.5);
           const bounce = popScale < 1 ? (0.4 + Math.sin(popScale * Math.PI * 0.65) * 0.68) : 1;
           entry.tauntBubble.scale.set(0.84 * bounce, 0.26 * bounce, 1);
-          entry.tauntBubble.position.y = 2.04 + Math.sin(tauntU * Math.PI * 4) * 0.025;
+          entry.tauntBubble.position.y = 2.02 + Math.sin(tauntU * Math.PI * 4) * 0.025;
           entry.tauntBubble.material.opacity = Math.min(1, (1 - tauntU) * 5.0);
         }
       }
@@ -1015,7 +1079,6 @@ export class AvatarManager3D {
           { x: mode.table.length * 0.28, z: mode.table.width / 2 + 0.78 },
           { x: -mode.table.length * 0.28, z: -(mode.table.width / 2 + 0.78) }
         ];
-        // 讓觀戰中的對手永遠站在與擊球者保持優雅社交距離的另一側，絕不擠在擊球手旁邊！
         const shooterStance = this.computeShooterStance(cueBall.x, cueBall.z, shooterAimAngle, modeId);
         let pick = spots[slot % spots.length];
         let bestScore = -Infinity;
@@ -1031,8 +1094,8 @@ export class AvatarManager3D {
         goalPitch = -0.22;
       }
 
-      // 方案 1A 零滑步：遠距直接瞬移定位 → 0.42 秒平滑壓低進 40° 職業架桿！
-      const safeGoal = clampAvatarPosition(goalX, goalZ, modeId, 0.50);
+      // 方案 1A 零滑步：遠距直接瞬移定位 → 0.42 秒平滑由站立壓低進職業 40° 架桿！
+      const safeGoal = clampAvatarPosition(goalX, goalZ, modeId, 0.44);
       const rawGoalDist = Math.hypot(safeGoal.x - entry.currentX, safeGoal.z - entry.currentZ);
       const isRemoteHumanWalking = !isShootingNow && entry.moving && (now - entry.lastSyncTs < 320);
 
@@ -1053,7 +1116,7 @@ export class AvatarManager3D {
         entry.currentZ += ((safeGoal.z - entry.currentZ) / rawGoalDist) * step;
       }
 
-      const finalSafe = clampAvatarPosition(entry.currentX, entry.currentZ, modeId, 0.50);
+      const finalSafe = clampAvatarPosition(entry.currentX, entry.currentZ, modeId, 0.44);
       entry.currentX = finalSafe.x;
       entry.currentZ = finalSafe.z;
 
@@ -1077,14 +1140,14 @@ export class AvatarManager3D {
       else entry.walkCycle += dt * 1.4;
 
       const walkBob = isActivelyWalking ? Math.abs(Math.sin(entry.walkCycle)) * 0.022 : 0;
-      const stanceDrop = -0.075 * sb;
+      const stanceDrop = -0.11 * sb;
       entry.root.position.set(entry.currentX, walkBob + stanceDrop, entry.currentZ);
       entry.root.rotation.y = -entry.currentYaw;
-      if (entry.nameplate) entry.nameplate.position.y = 2.08 - 0.36 * sb;
+      if (entry.nameplate) entry.nameplate.position.y = 2.04 - 0.36 * sb;
 
       if (hide || !entry.hasGLB) continue;
 
-      // ---------- 驅動真實 49/51 骨人形骨架！ ----------
+      // ---------- 驅動 80 骨真實寫實 Mixamo 人體骨架！ ----------
       this.resetEntryBindPose(entry);
       entry.root.updateMatrixWorld(true);
 
@@ -1093,24 +1156,26 @@ export class AvatarManager3D {
       const rightX = -fwdZ;
       const rightZ = fwdX;
       const rightAxis = new THREE.Vector3(rightX, 0, rightZ);
+      const fwdAxis = new THREE.Vector3(fwdX, 0, fwdZ);
       const upAxis = new THREE.Vector3(0, 1, 0);
 
       const b = entry.bones;
       const idleBreath = Math.sin(now * 0.0022 + entry.walkCycle * 0.1) * 0.012;
       const crouchRatio = Math.max(0, Math.min(1, (1.56 - entry.currentEyeY) / 0.44));
 
-      // 1) 脊椎前傾＋40° 職業側身扭轉（Abdomen + Torso + Chest 分層平滑彎折，零折斷！）
-      let leanAngle = effectiveShooting ? (0.92 * sb) : (crouchRatio * 0.45);
-      let twistAngle = -0.68 * sb; // ~39° 職業側身角，球桿從右胯外側滑過絕不穿胸！
-      let headPitchAdj = 0.74 * sb;
-      let headYawAdj = 0.62 * sb;
+      // 1) 髖部微外開 ＋ 脊椎三節平滑俯身＋職業側身扭轉（球桿 100% 零穿衣！）
+      let leanAngle = effectiveShooting ? (1.14 * sb) : (crouchRatio * 0.45);
+      let twistAngle = -0.52 * sb;
+      let hipOpenAngle = -0.26 * sb;
+      let headPitchAdj = 0.98 * sb;
+      let headYawAdj = 0.72 * sb;
 
       if (isTaunting) {
+        hipOpenAngle = 0;
         if (tauntId === 'beckon') { leanAngle = -0.14 * tauntEnv; twistAngle = 0.22 * tauntEnv; }
         else if (tauntId === 'hattip') { leanAngle = 0.18 * tauntEnv; twistAngle = -0.18 * tauntEnv; }
         else if (tauntId === 'yawn' && tauntU >= 0.5) { leanAngle = -0.12 * Math.sin(((tauntU - 0.5) / 0.5) * Math.PI); }
       } else if (phase === 'simulating' && !isChalking && !effectiveShooting && ctx.balls?.length) {
-        // 站在一旁即時轉頭追看球路！
         let focusBall = cueBall && !cueBall.pocketed ? cueBall : null;
         let maxSpd = 0.05;
         for (const ball of ctx.balls) {
@@ -1128,15 +1193,15 @@ export class AvatarManager3D {
       }
 
       const totalLean = leanAngle + idleBreath;
-      // 右手定則：繞 rightAxis 負角度為「向前俯身」，正角度為「抬頭仰起」
-      this.applyWorldAxisRotation(b.Abdomen, rightAxis, -totalLean * 0.34);
-      this.applyWorldAxisRotation(b.Abdomen, upAxis, twistAngle * 0.30);
-      this.applyWorldAxisRotation(b.Torso, rightAxis, -totalLean * 0.36);
-      this.applyWorldAxisRotation(b.Torso, upAxis, twistAngle * 0.38);
-      this.applyWorldAxisRotation(b.Chest, rightAxis, -totalLean * 0.30);
-      this.applyWorldAxisRotation(b.Chest, upAxis, twistAngle * 0.32);
+      this.applyWorldAxisRotation(b.Hips, upAxis, hipOpenAngle);
+      this.applyWorldAxisRotation(b.Spine, rightAxis, -totalLean * 0.34);
+      this.applyWorldAxisRotation(b.Spine, upAxis, twistAngle * 0.30);
+      this.applyWorldAxisRotation(b.Spine1, rightAxis, -totalLean * 0.36);
+      this.applyWorldAxisRotation(b.Spine1, upAxis, twistAngle * 0.38);
+      this.applyWorldAxisRotation(b.Spine2, rightAxis, -totalLean * 0.30);
+      this.applyWorldAxisRotation(b.Spine2, upAxis, twistAngle * 0.32);
 
-      // 2) 頸部與頭部：擊球時抬頭回轉、眼睛與下巴精準鎖在球桿正上方直視球路！
+      // 2) 頸部與頭部抬頭回轉，專注眼神鎖死球路！
       this.applyWorldAxisRotation(b.Neck, upAxis, headYawAdj * 0.42);
       this.applyWorldAxisRotation(b.Neck, rightAxis, headPitchAdj * 0.45);
       this.applyWorldAxisRotation(b.Head, upAxis, headYawAdj * 0.58);
@@ -1145,17 +1210,17 @@ export class AvatarManager3D {
       entry.root.updateMatrixWorld(true);
 
       // 3) 雙腿 2-Bone IK（40° 弓箭步 / 走路步態 / 筆直站立！）
-      const kneePole = new THREE.Vector3(fwdX, 0.12, fwdZ);
+      const kneePole = new THREE.Vector3(fwdX, 0.14, fwdZ);
       if (sb > 0.04 && !isActivelyWalking) {
         const lFoot = new THREE.Vector3(
-          entry.currentX + fwdX * (0.24 * sb) - rightX * (0.105 + 0.05 * sb),
-          0.06,
-          entry.currentZ + fwdZ * (0.24 * sb) - rightZ * (0.105 + 0.05 * sb)
+          entry.currentX + fwdX * (0.20 * sb) - rightX * (0.105 + 0.09 * sb),
+          0.08,
+          entry.currentZ + fwdZ * (0.20 * sb) - rightZ * (0.105 + 0.09 * sb)
         );
         const rFoot = new THREE.Vector3(
-          entry.currentX - fwdX * (0.25 * sb) + rightX * (0.105 + 0.12 * sb),
-          0.06,
-          entry.currentZ - fwdZ * (0.25 * sb) + rightZ * (0.105 + 0.12 * sb)
+          entry.currentX - fwdX * (0.24 * sb) + rightX * (0.105 + 0.10 * sb),
+          0.08,
+          entry.currentZ - fwdZ * (0.24 * sb) + rightZ * (0.105 + 0.10 * sb)
         );
         this.solveLegIK(entry, 'L', lFoot, kneePole);
         this.solveLegIK(entry, 'R', rFoot, kneePole);
@@ -1163,16 +1228,15 @@ export class AvatarManager3D {
         const stride = Math.sin(entry.walkCycle) * 0.25;
         const lLift = Math.max(0, Math.cos(entry.walkCycle)) * 0.08;
         const rLift = Math.max(0, -Math.cos(entry.walkCycle)) * 0.08;
-        this.solveLegIK(entry, 'L', new THREE.Vector3(entry.currentX + fwdX * stride - rightX * 0.10, 0.06 + lLift, entry.currentZ + fwdZ * stride - rightZ * 0.10), kneePole);
-        this.solveLegIK(entry, 'R', new THREE.Vector3(entry.currentX - fwdX * stride + rightX * 0.10, 0.06 + rLift, entry.currentZ - fwdZ * stride + rightZ * 0.10), kneePole);
+        this.solveLegIK(entry, 'L', new THREE.Vector3(entry.currentX + fwdX * stride - rightX * 0.10, 0.08 + lLift, entry.currentZ + fwdZ * stride - rightZ * 0.10), kneePole);
+        this.solveLegIK(entry, 'R', new THREE.Vector3(entry.currentX - fwdX * stride + rightX * 0.10, 0.08 + rLift, entry.currentZ - fwdZ * stride + rightZ * 0.10), kneePole);
       }
-      // 站立靜止時保持模型原裝筆直修長西裝褲！（零彎膝怪象！）
 
-      // 4) 雙臂 2-Bone IK（40° 擊球＋90° 鐘擺＋智慧三態手架 / 嘲諷 / 擦巧克 / 自然垂手）
+      // 4) 雙臂 2-Bone IK（40° 擊球＋五指 Open Bridge＋內扣握桿 / 嘲諷 / 擦巧克 / 自然垂手）
       const lShoulderPos = new THREE.Vector3();
       const rShoulderPos = new THREE.Vector3();
-      b['UpperArm.L']?.getWorldPosition(lShoulderPos);
-      b['UpperArm.R']?.getWorldPosition(rShoulderPos);
+      b.LeftArm?.getWorldPosition(lShoulderPos);
+      b.RightArm?.getWorldPosition(rShoulderPos);
 
       if (effectiveShooting && (cueAnchor || isFollowingThrough)) {
         const tipPos = isFollowingThrough ? entry.lastStrikeTip : cueAnchor.tipPos;
@@ -1183,7 +1247,7 @@ export class AvatarManager3D {
             ? cueAnchor.pull
             : (cueAnchor.power > 0.01
               ? cueAnchor.pull
-              : 0.025 + (Math.sin(now * 0.0044 + entry.featherPhase) * 0.5 + 0.5) * 0.055));
+              : 0.02 + (Math.sin(now * 0.0044 + entry.featherPhase) * 0.5 + 0.5) * 0.045));
 
         const rAlong = new THREE.Vector3().subVectors(tipPos, rShoulderPos).dot(cueDir);
         const lAlong = new THREE.Vector3().subVectors(tipPos, lShoulderPos).dot(cueDir);
@@ -1191,8 +1255,7 @@ export class AvatarManager3D {
         const halfL = modeTable.length / 2;
         const halfW = modeTable.width / 2;
         const isHighElev = -cueDir.y > 0.26;
-        // 僅於極遠無法徒手架桿的球位（> 1.05m）才自動部署黃銅架桿器，一般開球與常規球路直接以雙手緊握球桿與手架！
-        const useRest = lAlong > 1.05 && !isHighElev;
+        const useRest = lAlong > 1.08 && !isHighElev;
         let bridgeTarget;
         let lPose = 'open_bridge';
 
@@ -1205,42 +1268,43 @@ export class AvatarManager3D {
           const restAng = Math.atan2(cueDir.z, cueDir.x) + 0.14;
           bridgeTarget = new THREE.Vector3(
             restPos.x - Math.cos(restAng) * 0.56,
-            TABLE_SURFACE_Y + 0.095,
+            TABLE_SURFACE_Y + 0.10,
             restPos.z - Math.sin(restAng) * 0.56
           );
         } else {
           if (entry.restGroup) entry.restGroup.visible = false;
           const bridgeBack = isHighElev
-            ? Math.max(0.18, Math.min(0.45, lAlong - 0.34))
-            : Math.max(0.22, Math.min(0.62, lAlong - 0.38));
+            ? Math.max(0.20, Math.min(0.46, lAlong - 0.34))
+            : Math.max(0.24, Math.min(0.60, lAlong - 0.36));
           bridgeTarget = new THREE.Vector3().copy(tipPos).addScaledVector(cueDir, -bridgeBack);
           const nearRail = Math.abs(bridgeTarget.x) > halfL - 0.055 || Math.abs(bridgeTarget.z) > halfW - 0.055;
-          bridgeTarget.y = Math.max(nearRail ? (TABLE_SURFACE_Y + 0.052) : (TABLE_SURFACE_Y + 0.025), bridgeTarget.y - 0.004);
+          // 腕關節維持在桌布上方 5.6cm 搭配手腕微仰，讓五指 Open Bridge 乾淨浮貼在紅絨桌布上絕不陷桌！
+          bridgeTarget.y = Math.max(nearRail ? (TABLE_SURFACE_Y + 0.072) : (TABLE_SURFACE_Y + 0.056), bridgeTarget.y + 0.020);
         }
 
-        const baseGrip = Math.max(0.66, Math.min(isHighElev ? 1.04 : 1.24, rAlong + 0.05));
-        const gripBack = Math.max(0.56, Math.min(isHighElev ? 1.18 : 1.40, baseGrip + pullAmount));
+        const baseGrip = Math.max(0.96, Math.min(isHighElev ? 1.12 : 1.24, rAlong + 0.14));
+        const gripBack = Math.max(0.84, Math.min(isHighElev ? 1.24 : 1.38, baseGrip + pullAmount));
         const gripTarget = new THREE.Vector3().copy(tipPos).addScaledVector(cueDir, -gripBack);
-        gripTarget.y = Math.max(TABLE_SURFACE_Y + 0.045, Math.min(rShoulderPos.y + 0.54, gripTarget.y));
+        gripTarget.y = Math.max(TABLE_SURFACE_Y + 0.068, Math.min(rShoulderPos.y + 0.45, gripTarget.y + 0.026));
 
         if (sb < 0.999) {
-          const standL = new THREE.Vector3(lShoulderPos.x + fwdX * 0.04 - rightX * 0.06, lShoulderPos.y - 0.38, lShoulderPos.z + fwdZ * 0.04 - rightZ * 0.06);
-          const standR = new THREE.Vector3(rShoulderPos.x + fwdX * 0.04 + rightX * 0.06, rShoulderPos.y - 0.38, rShoulderPos.z + fwdZ * 0.04 + rightZ * 0.06);
+          const standL = new THREE.Vector3(lShoulderPos.x + fwdX * 0.04 - rightX * 0.05, lShoulderPos.y - 0.50, lShoulderPos.z + fwdZ * 0.04 - rightZ * 0.05);
+          const standR = new THREE.Vector3(rShoulderPos.x + fwdX * 0.04 + rightX * 0.05, rShoulderPos.y - 0.50, rShoulderPos.z + fwdZ * 0.04 + rightZ * 0.05);
           bridgeTarget.lerpVectors(standL, bridgeTarget, sb);
           gripTarget.lerpVectors(standR, gripTarget, sb);
         }
 
-        const leftPole = new THREE.Vector3(-rightX * 0.85, 0.55, -rightZ * 0.85);
-        const rightPole = new THREE.Vector3(-cueDir.x * 0.24 + rightX * 0.08, 1.0, -cueDir.z * 0.24 + rightZ * 0.08);
+        const leftPole = new THREE.Vector3(-fwdX * 0.10 - rightX * 0.88, 0.55, -fwdZ * 0.10 - rightZ * 0.88);
+        const rightPole = new THREE.Vector3(-cueDir.x * 0.22 + rightX * 0.14, 1.0, -cueDir.z * 0.22 + rightZ * 0.14);
 
-        this.solveArmIK(entry, 'L', bridgeTarget, leftPole, sb > 0.6 ? lPose : 'neutral');
-        this.solveArmIK(entry, 'R', gripTarget, rightPole, sb > 0.6 ? 'grip' : 'neutral');
+        this.solveArmIK(entry, 'L', bridgeTarget, leftPole, sb > 0.6 ? lPose : 'neutral', 0.48 * sb, rightAxis, 0.46 * sb);
+        this.solveArmIK(entry, 'R', gripTarget, rightPole, sb > 0.6 ? 'grip' : 'neutral', 0);
       } else if (isTaunting) {
         if (entry.restGroup) entry.restGroup.visible = false;
         let lHand, rHand, lPole, rPole;
         if (tauntId === 'beckon') {
           const curl = Math.sin(tauntU * Math.PI * 8);
-          lHand = new THREE.Vector3(lShoulderPos.x - rightX * 0.08, lShoulderPos.y - 0.45, lShoulderPos.z - rightZ * 0.08);
+          lHand = new THREE.Vector3(lShoulderPos.x - rightX * 0.06, lShoulderPos.y - 0.48, lShoulderPos.z - rightZ * 0.06);
           rHand = new THREE.Vector3(rShoulderPos.x + fwdX * (0.34 - curl * 0.10) - rightX * 0.04, rShoulderPos.y + 0.04 + curl * 0.08, rShoulderPos.z + fwdZ * (0.34 - curl * 0.10) - rightZ * 0.04);
           lPole = new THREE.Vector3(-rightX, -0.2, -rightZ);
           rPole = new THREE.Vector3(rightX * 0.65, -0.5, rightZ * 0.65);
@@ -1254,15 +1318,15 @@ export class AvatarManager3D {
           lPole = new THREE.Vector3(-rightX * 0.85, -0.65, -rightZ * 0.85);
           rPole = new THREE.Vector3(rightX * 0.85, -0.65, rightZ * 0.85);
         } else if (tauntId === 'hattip') {
-          lHand = new THREE.Vector3(lShoulderPos.x + fwdX * 0.18 - rightX * 0.32, lShoulderPos.y - 0.18, lShoulderPos.z + fwdZ * 0.18 - rightZ * 0.32);
-          rHand = new THREE.Vector3(rShoulderPos.x + fwdX * 0.16 - rightX * 0.02, rShoulderPos.y + 0.30 * tauntEnv, rShoulderPos.z + fwdZ * 0.16 - rightZ * 0.02);
+          lHand = new THREE.Vector3(lShoulderPos.x + fwdX * 0.18 - rightX * 0.30, lShoulderPos.y - 0.18, lShoulderPos.z + fwdZ * 0.18 - rightZ * 0.30);
+          rHand = new THREE.Vector3(rShoulderPos.x + fwdX * 0.16 - rightX * 0.02, rShoulderPos.y + 0.28 * tauntEnv, rShoulderPos.z + fwdZ * 0.16 - rightZ * 0.02);
           lPole = new THREE.Vector3(-rightX * 0.8, -0.5, -rightZ * 0.8);
           rPole = new THREE.Vector3(rightX * 0.9, 0.25, rightZ * 0.9);
         } else {
           const watchPhase = tauntU < 0.52 ? 1 : Math.max(0, 1 - (tauntU - 0.52) * 5);
           const yawnPhase = tauntU >= 0.45 ? Math.sin(Math.min(1, (tauntU - 0.45) / 0.55) * Math.PI) : 0;
-          lHand = new THREE.Vector3(lShoulderPos.x + fwdX * (0.06 + 0.28 * watchPhase) + rightX * (0.14 * watchPhase - 0.04), lShoulderPos.y - 0.54 + 0.46 * watchPhase, lShoulderPos.z + fwdZ * (0.06 + 0.28 * watchPhase) + rightZ * (0.14 * watchPhase - 0.04));
-          rHand = new THREE.Vector3(rShoulderPos.x + fwdX * (0.06 + 0.20 * yawnPhase) - rightX * (0.12 * yawnPhase - 0.04), rShoulderPos.y - 0.54 + 0.62 * yawnPhase, rShoulderPos.z + fwdZ * (0.06 + 0.20 * yawnPhase) - rightZ * (0.12 * yawnPhase - 0.04));
+          lHand = new THREE.Vector3(lShoulderPos.x + fwdX * (0.06 + 0.28 * watchPhase) + rightX * (0.14 * watchPhase - 0.04), lShoulderPos.y - 0.50 + 0.42 * watchPhase, lShoulderPos.z + fwdZ * (0.06 + 0.28 * watchPhase) + rightZ * (0.14 * watchPhase - 0.04));
+          rHand = new THREE.Vector3(rShoulderPos.x + fwdX * (0.06 + 0.20 * yawnPhase) - rightX * (0.12 * yawnPhase - 0.04), rShoulderPos.y - 0.50 + 0.58 * yawnPhase, rShoulderPos.z + fwdZ * (0.06 + 0.20 * yawnPhase) - rightZ * (0.12 * yawnPhase - 0.04));
           lPole = new THREE.Vector3(-rightX * 0.85, -0.55, -rightZ * 0.85);
           rPole = new THREE.Vector3(rightX * 0.85, -0.35, rightZ * 0.85);
         }
@@ -1278,43 +1342,43 @@ export class AvatarManager3D {
         this.solveArmIK(entry, 'R', new THREE.Vector3(tx + rightX * Math.cos(rubAng) * 0.04, ty + 0.04, tz + rightZ * Math.cos(rubAng) * 0.04), new THREE.Vector3(rightX * 0.85, -0.35, rightZ * 0.85), 'grip');
       } else {
         if (entry.restGroup) entry.restGroup.visible = false;
-        // 站立或走動時讓雙肩微微下垂更自然（告別僵硬 T-pose 平肩！）
-        const fwdAxis = new THREE.Vector3(fwdX, 0, fwdZ);
-        this.applyWorldAxisRotation(b['Shoulder.L'], fwdAxis, -0.15);
-        this.applyWorldAxisRotation(b['Shoulder.R'], fwdAxis, 0.15);
+        // 雙肩放鬆下垂＋掌心自然向大腿內側旋轉，呈現高級西裝模特兒自然站姿！
+        this.applyWorldAxisRotation(b.LeftShoulder, fwdAxis, -0.13);
+        this.applyWorldAxisRotation(b.RightShoulder, fwdAxis, 0.13);
         entry.root.updateMatrixWorld(true);
-        b['UpperArm.L']?.getWorldPosition(lShoulderPos);
-        b['UpperArm.R']?.getWorldPosition(rShoulderPos);
+        b.LeftArm?.getWorldPosition(lShoulderPos);
+        b.RightArm?.getWorldPosition(rShoulderPos);
 
         const isWin = phase === 'frame_over' && ctx.winnerId === entry.id;
         const armSwing = isActivelyWalking ? Math.sin(entry.walkCycle) * 0.18 : 0;
+        const dropY = entry.isFemale ? 0.48 : 0.52;
         const lHand = new THREE.Vector3(
-          lShoulderPos.x + fwdX * (0.04 - armSwing) - rightX * 0.05,
-          lShoulderPos.y - 0.39 + Math.abs(armSwing) * 0.04,
-          lShoulderPos.z + fwdZ * (0.04 - armSwing) - rightZ * 0.05
+          lShoulderPos.x + fwdX * (0.04 - armSwing) - rightX * 0.045,
+          lShoulderPos.y - dropY + Math.abs(armSwing) * 0.04,
+          lShoulderPos.z + fwdZ * (0.04 - armSwing) - rightZ * 0.045
         );
         const rHand = isWin
           ? new THREE.Vector3(rShoulderPos.x + fwdX * 0.14 + rightX * 0.08, rShoulderPos.y + 0.24 + Math.sin(now * 0.006) * 0.03, rShoulderPos.z + fwdZ * 0.14 + rightZ * 0.08)
           : new THREE.Vector3(
-              rShoulderPos.x + fwdX * (0.04 + armSwing) + rightX * 0.05,
-              rShoulderPos.y - 0.39 + Math.abs(armSwing) * 0.04,
-              rShoulderPos.z + fwdZ * (0.04 + armSwing) + rightZ * 0.05
+              rShoulderPos.x + fwdX * (0.04 + armSwing) + rightX * 0.045,
+              rShoulderPos.y - dropY + Math.abs(armSwing) * 0.04,
+              rShoulderPos.z + fwdZ * (0.04 + armSwing) + rightZ * 0.045
             );
         const lPole = new THREE.Vector3(-fwdX * 0.85 - rightX * 0.25, -0.15, -fwdZ * 0.85 - rightZ * 0.25);
         const rPole = new THREE.Vector3(-fwdX * 0.85 + rightX * 0.25, -0.15, -fwdZ * 0.85 + rightZ * 0.25);
-        this.solveArmIK(entry, 'L', lHand, lPole, 'neutral');
-        this.solveArmIK(entry, 'R', rHand, rPole, 'neutral');
+        this.solveArmIK(entry, 'L', lHand, lPole, 'neutral', -0.90);
+        this.solveArmIK(entry, 'R', rHand, rPole, 'neutral', isWin ? 0 : 0.90);
       }
     }
   }
 
   /**
-   * 驅動首頁預覽角色＆4 位俱樂部現場觀眾（優雅呼吸、追球轉頭、進球舉手鼓掌歡呼！）
+   * 驅動首頁預覽角色＆4 位正裝 VIP 俱樂部現場觀眾（自然放鬆站姿、追球轉頭、進球舉手鼓掌歡呼！）
    */
   updateIdleOrAudiencePose(entry, dt, now, balls, isShowcase) {
     if (entry.cheerTimer > 0) entry.cheerTimer = Math.max(0, entry.cheerTimer - dt);
     const cheering = entry.cheerTimer > 0;
-    const bounce = (cheering && entry.cheerKind === 'big') ? Math.abs(Math.sin(now * 0.011 + entry.slotIndex)) * 0.045 : 0;
+    const bounce = (cheering && entry.cheerKind === 'big') ? Math.abs(Math.sin(now * 0.011 + entry.slotIndex)) * 0.042 : 0;
 
     if (isShowcase) {
       entry.currentYaw = 0.88 + Math.sin(now * 0.0005) * 0.12;
@@ -1335,13 +1399,13 @@ export class AvatarManager3D {
     const upAxis = new THREE.Vector3(0, 1, 0);
 
     const breath = Math.sin(now * 0.002 + entry.slotIndex * 1.4) * 0.015;
-    this.applyWorldAxisRotation(b.Chest, rightAxis, -(breath + (cheering && entry.cheerKind === 'ooh' ? 0.12 : 0)));
+    this.applyWorldAxisRotation(b.Spine2, rightAxis, -(breath + (cheering && entry.cheerKind === 'ooh' ? 0.12 : 0)));
     if (!cheering) {
-      this.applyWorldAxisRotation(b['Shoulder.L'], fwdAxis, -0.15);
-      this.applyWorldAxisRotation(b['Shoulder.R'], fwdAxis, 0.15);
+      this.applyWorldAxisRotation(b.LeftShoulder, fwdAxis, -0.13);
+      this.applyWorldAxisRotation(b.RightShoulder, fwdAxis, 0.13);
     }
 
-    // 場邊觀眾追球轉頭看比賽！
+    // 場邊觀眾即時轉頭追看檯面滾動的球！
     if (!isShowcase && balls?.length) {
       let focus = null;
       let maxSpd = 0.06;
@@ -1361,11 +1425,10 @@ export class AvatarManager3D {
     entry.root.updateMatrixWorld(true);
     const lSh = new THREE.Vector3();
     const rSh = new THREE.Vector3();
-    b['UpperArm.L']?.getWorldPosition(lSh);
-    b['UpperArm.R']?.getWorldPosition(rSh);
+    b.LeftArm?.getWorldPosition(lSh);
+    b.RightArm?.getWorldPosition(rSh);
 
     if (cheering && entry.cheerKind === 'big') {
-      // 全場觀眾熱烈高舉雙手鼓掌歡呼！
       const clapWave = Math.abs(Math.sin(now * 0.016 + entry.slotIndex));
       const sep = 0.03 + clapWave * 0.17;
       const mx = (lSh.x + rSh.x) * 0.5 + fwdX * 0.28;
@@ -1374,7 +1437,6 @@ export class AvatarManager3D {
       this.solveArmIK(entry, 'L', new THREE.Vector3(mx - rightX * sep, my, mz - rightZ * sep), new THREE.Vector3(-rightX * 0.9, -0.35, -rightZ * 0.9), 'neutral');
       this.solveArmIK(entry, 'R', new THREE.Vector3(mx + rightX * sep, my, mz + rightZ * sep), new THREE.Vector3(rightX * 0.9, -0.35, rightZ * 0.9), 'neutral');
     } else if (cheering && entry.cheerKind === 'light') {
-      // 胸前優雅紳士掌聲！
       const sep = 0.03 + Math.abs(Math.sin(now * 0.014 + entry.slotIndex)) * 0.13;
       const mx = (lSh.x + rSh.x) * 0.5 + fwdX * 0.30;
       const mz = (lSh.z + rSh.z) * 0.5 + fwdZ * 0.30;
@@ -1382,11 +1444,11 @@ export class AvatarManager3D {
       this.solveArmIK(entry, 'L', new THREE.Vector3(mx - rightX * sep, my, mz - rightZ * sep), new THREE.Vector3(-rightX * 0.85, -0.6, -rightZ * 0.85), 'neutral');
       this.solveArmIK(entry, 'R', new THREE.Vector3(mx + rightX * sep, my, mz + rightZ * sep), new THREE.Vector3(rightX * 0.85, -0.6, rightZ * 0.85), 'neutral');
     } else {
-      // 優雅雙手自然垂放（真實 15° 微彎手肘、絕不僵硬 T-pose！）
-      const lHand = new THREE.Vector3(lSh.x + fwdX * 0.05 - rightX * 0.05, lSh.y - 0.39, lSh.z + fwdZ * 0.05 - rightZ * 0.05);
-      const rHand = new THREE.Vector3(rSh.x + fwdX * 0.05 + rightX * 0.05, rSh.y - 0.39, rSh.z + fwdZ * 0.05 + rightZ * 0.05);
-      this.solveArmIK(entry, 'L', lHand, new THREE.Vector3(-fwdX * 0.8 - rightX * 0.25, -0.15, -fwdZ * 0.8 - rightZ * 0.25), 'neutral');
-      this.solveArmIK(entry, 'R', rHand, new THREE.Vector3(-fwdX * 0.8 + rightX * 0.25, -0.15, -fwdZ * 0.8 + rightZ * 0.25), 'neutral');
+      const dropY = entry.isFemale ? 0.48 : 0.52;
+      const lHand = new THREE.Vector3(lSh.x + fwdX * 0.045 - rightX * 0.045, lSh.y - dropY, lSh.z + fwdZ * 0.045 - rightZ * 0.045);
+      const rHand = new THREE.Vector3(rSh.x + fwdX * 0.045 + rightX * 0.045, rSh.y - dropY, rSh.z + fwdZ * 0.045 + rightZ * 0.045);
+      this.solveArmIK(entry, 'L', lHand, new THREE.Vector3(-fwdX * 0.85 - rightX * 0.25, -0.15, -fwdZ * 0.85 - rightZ * 0.25), 'neutral', -0.90);
+      this.solveArmIK(entry, 'R', rHand, new THREE.Vector3(-fwdX * 0.85 + rightX * 0.25, -0.15, -fwdZ * 0.85 + rightZ * 0.25), 'neutral', 0.90);
     }
   }
 

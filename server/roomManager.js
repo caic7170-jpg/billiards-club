@@ -7,6 +7,7 @@ import {
   PHYSICS_PARAMS,
   CUE_SKINS,
   HAT_STYLES,
+  CHARACTER_IDS,
   POCKET_LABELS,
   clampAvatarPosition,
   getDefaultAvatarPose
@@ -140,6 +141,10 @@ export class RoomManager {
     const doubles = (roomType !== 'solo' && roomType !== 'challenge') && Boolean(opts.doubles);
     const playerName = sanitizeName(opts.playerName, '房主');
 
+    const validCharId = CHARACTER_IDS.includes(opts.characterId)
+      ? opts.characterId
+      : (opts.bodyType === 'female' ? 'sophia' : 'james');
+
     const hostMember = {
       id: socket.id,
       name: playerName,
@@ -148,9 +153,11 @@ export class RoomManager {
       team: 'A',
       connected: true,
       colorIndex: Number.isInteger(opts.colorIndex) ? opts.colorIndex % 6 : 0,
-      hatStyle: HAT_STYLES[opts.hatStyle] ? opts.hatStyle : 'fedora',
+      hatStyle: HAT_STYLES[opts.hatStyle] ? opts.hatStyle : 'none',
+      glasses: opts.glasses === 'noir' ? 'noir' : 'off',
       cueSkin: CUE_SKINS[opts.cueSkin] ? opts.cueSkin : 'classic',
-      bodyType: opts.bodyType === 'female' ? 'female' : 'male',
+      characterId: validCharId,
+      bodyType: (validCharId === 'sophia' || validCharId === 'olivia') ? 'female' : 'male',
       rankBadge: opts.rankBadge || '🥉 業餘新手',
       avatar: getDefaultAvatarPose(0, modeId)
     };
@@ -217,7 +224,7 @@ export class RoomManager {
       if (doubles) {
         const names = [sanitizeName(opts.player2Name, '紅隊隊友'), '藍隊 1 號', '藍隊 2 號'];
         const teams = ['A', 'B', 'B'];
-        const hats = ['tophat', 'flatcap', 'fedora'];
+        const chars = ['sophia', 'kenji', 'olivia'];
         const cues = ['royal', 'carbon', 'snooker'];
         for (let i = 0; i < 3; i++) {
           const p = {
@@ -230,7 +237,9 @@ export class RoomManager {
             ownerSocketId: socket.id,
             connected: true,
             colorIndex: (hostMember.colorIndex + i + 1) % 6,
-            hatStyle: hats[i],
+            characterId: chars[i],
+            hatStyle: 'none',
+            glasses: 'off',
             cueSkin: cues[i],
             avatar: getDefaultAvatarPose(i + 1, modeId)
           };
@@ -239,6 +248,7 @@ export class RoomManager {
         }
       } else {
         const p2Name = sanitizeName(opts.player2Name, '玩家 2');
+        const p2Char = hostMember.characterId === 'sophia' ? 'james' : 'sophia';
         const localP2 = {
           id: `${socket.id}::p2`,
           name: p2Name,
@@ -249,7 +259,9 @@ export class RoomManager {
           ownerSocketId: socket.id,
           connected: true,
           colorIndex: (hostMember.colorIndex + 1) % 6,
-          hatStyle: 'tophat',
+          characterId: p2Char,
+          hatStyle: 'none',
+          glasses: 'off',
           cueSkin: 'royal',
           avatar: getDefaultAvatarPose(1, modeId)
         };
@@ -261,13 +273,16 @@ export class RoomManager {
     // 人機對戰模式（支援 1v1 AI 或 2v2 雙打：你＋AI 隊友 vs 2 位 AI 對手！）
     if (roomType === 'vs_ai') {
       const aiDef = AI_LEVELS[aiLevel];
-      const aiHat = aiLevel === 'apex' ? 'tophat' : (aiLevel === 'master' ? 'fedora' : 'flatcap');
-      const aiCue = aiLevel === 'apex' ? 'royal' : (aiLevel === 'master' ? 'carbon' : 'classic');
+      const aiCharMap = { amateur: 'daniel', pro: 'kenji', master: 'sophia', apex: 'marcus' };
+      const pickAiChar = aiCharMap[aiLevel] === hostMember.characterId ? 'kenji' : (aiCharMap[aiLevel] || 'kenji');
+      const aiHat = aiLevel === 'apex' ? 'fedora' : 'none';
+      const aiGlasses = aiLevel === 'apex' ? 'noir' : 'off';
+      const aiCue = aiLevel === 'apex' ? 'gold_legend' : (aiLevel === 'master' ? 'carbon' : 'classic');
       if (doubles) {
         const bots = [
-          { suffix: 'ai_ally', name: `搭檔 ${aiDef.name}`, team: 'A', hat: 'fedora', cue: 'snooker', slot: 1 },
-          { suffix: 'ai_opp1', name: `對手 ${aiDef.name} 1`, team: 'B', hat: aiHat, cue: aiCue, slot: 2 },
-          { suffix: 'ai_opp2', name: `對手 ${aiDef.name} 2`, team: 'B', hat: 'flatcap', cue: 'carbon', slot: 3 }
+          { suffix: 'ai_ally', name: `搭檔 ${aiDef.name}`, team: 'A', charId: 'olivia', hat: 'none', glasses: 'off', cue: 'snooker', slot: 1 },
+          { suffix: 'ai_opp1', name: `對手 ${aiDef.name} 1`, team: 'B', charId: pickAiChar, hat: aiHat, glasses: aiGlasses, cue: aiCue, slot: 2 },
+          { suffix: 'ai_opp2', name: `對手 ${aiDef.name} 2`, team: 'B', charId: 'daniel', hat: 'none', glasses: 'off', cue: 'carbon', slot: 3 }
         ];
         for (const b of bots) {
           const m = {
@@ -281,7 +296,9 @@ export class RoomManager {
             ownerSocketId: socket.id,
             connected: true,
             colorIndex: (hostMember.colorIndex + b.slot) % 6,
+            characterId: b.charId,
             hatStyle: b.hat,
+            glasses: b.glasses,
             cueSkin: b.cue,
             avatar: getDefaultAvatarPose(b.slot, modeId)
           };
@@ -300,7 +317,9 @@ export class RoomManager {
           ownerSocketId: socket.id,
           connected: true,
           colorIndex: (hostMember.colorIndex + 1) % 6,
+          characterId: pickAiChar,
           hatStyle: aiHat,
+          glasses: aiGlasses,
           cueSkin: aiCue,
           avatar: getDefaultAvatarPose(1, modeId)
         };
@@ -326,7 +345,7 @@ export class RoomManager {
   /**
    * 透過房號加入線上房間
    */
-  joinRoom(socket, { code, playerName, asSpectator = false, hatStyle = 'fedora', cueSkin = 'classic', bodyType = 'male', colorIndex = null } = {}) {
+  joinRoom(socket, { code, playerName, asSpectator = false, hatStyle = 'none', glasses = 'off', cueSkin = 'classic', characterId = 'james', bodyType = 'male', colorIndex = null } = {}) {
     const normalized = String(code || '').trim().toUpperCase();
     const room = this.rooms.get(normalized);
     if (!room) {
@@ -346,6 +365,9 @@ export class RoomManager {
     const slotIdx = room.members.length;
     const countA = room.members.filter(m => m.role === 'player' && m.team === 'A').length;
     const countB = room.members.filter(m => m.role === 'player' && m.team === 'B').length;
+    const validCharId = CHARACTER_IDS.includes(characterId)
+      ? characterId
+      : (bodyType === 'female' ? 'sophia' : CHARACTER_IDS[slotIdx % 5]);
     const member = {
       id: socket.id,
       name: sanitizeName(playerName, `球友${slotIdx + 1}`),
@@ -354,9 +376,11 @@ export class RoomManager {
       team: countA <= countB ? 'A' : 'B',
       connected: true,
       colorIndex: Number.isInteger(colorIndex) ? colorIndex % 6 : slotIdx % 6,
-      hatStyle: HAT_STYLES[hatStyle] ? hatStyle : 'fedora',
+      hatStyle: HAT_STYLES[hatStyle] ? hatStyle : 'none',
+      glasses: glasses === 'noir' ? 'noir' : 'off',
       cueSkin: CUE_SKINS[cueSkin] ? cueSkin : 'classic',
-      bodyType: bodyType === 'female' ? 'female' : 'male',
+      characterId: validCharId,
+      bodyType: (validCharId === 'sophia' || validCharId === 'olivia') ? 'female' : 'male',
       rankBadge: '🥉 業餘新手',
       avatar: getDefaultAvatarPose(slotIdx, room.settings.modeId)
     };
@@ -1028,14 +1052,21 @@ export class RoomManager {
   /**
    * 玩家自訂外觀（球桿皮膚、禮帽款式、專屬絲帶配色）
    */
-  updateAppearance(socket, { cueSkin, hatStyle, colorIndex, bodyType } = {}) {
+  updateAppearance(socket, { cueSkin, hatStyle, glasses, colorIndex, characterId, bodyType } = {}) {
     const room = this.getRoomBySocket(socket);
     if (!room) return { ok: false };
     const member = room.members.find(m => m.id === socket.id);
     if (!member) return { ok: false };
     if (CUE_SKINS[cueSkin]) member.cueSkin = cueSkin;
     if (HAT_STYLES[hatStyle]) member.hatStyle = hatStyle;
-    if (bodyType === 'male' || bodyType === 'female') member.bodyType = bodyType;
+    if (glasses === 'noir' || glasses === 'off') member.glasses = glasses;
+    if (CHARACTER_IDS.includes(characterId)) {
+      member.characterId = characterId;
+      member.bodyType = (characterId === 'sophia' || characterId === 'olivia') ? 'female' : 'male';
+    } else if (bodyType === 'male' || bodyType === 'female') {
+      member.bodyType = bodyType;
+      member.characterId = bodyType === 'female' ? 'sophia' : 'james';
+    }
     if (Number.isInteger(colorIndex)) member.colorIndex = ((colorIndex % 6) + 6) % 6;
     this.broadcastRoomState(room);
     return { ok: true };
@@ -1841,8 +1872,10 @@ export class RoomManager {
         team: m.team || 'A',
         rankBadge: m.rankBadge || '',
         colorIndex: m.colorIndex ?? 0,
-        hatStyle: m.hatStyle || 'fedora',
+        hatStyle: m.hatStyle || 'none',
+        glasses: m.glasses || 'off',
         cueSkin: m.cueSkin || 'classic',
+        characterId: m.characterId || (m.bodyType === 'female' ? 'sophia' : 'james'),
         bodyType: m.bodyType || 'male',
         avatar: m.avatar || getDefaultAvatarPose(m.colorIndex ?? 0, room.settings.modeId),
         isLocalPartner: Boolean(m.isLocalPartner),

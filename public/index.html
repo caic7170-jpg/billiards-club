@@ -109,7 +109,7 @@
           <select id="aim-guide-select"><option value="full" selected>full</option><option value="short">short</option><option value="off">off</option></select>
           <select id="felt-theme-select"><option value="default" selected>default</option><option value="crimson">crimson</option><option value="emerald">emerald</option><option value="blue">blue</option><option value="obsidian">obsidian</option></select>
           <select id="cue-skin-select"><option value="classic" selected>classic</option><option value="carbon">carbon</option><option value="royal">royal</option><option value="snooker">snooker</option><option value="gold_legend">gold_legend</option></select>
-          <select id="hat-style-select"><option value="fedora" selected>fedora</option><option value="tophat">tophat</option><option value="flatcap">flatcap</option><option value="gold_tophat">gold_tophat</option></select>
+          <select id="hat-style-select"><option value="none" selected>none</option><option value="fedora">fedora</option><option value="tophat">tophat</option><option value="flatcap">flatcap</option><option value="gold_tophat">gold_tophat</option></select>
           <select id="accent-color-select"><option value="0" selected>0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select>
           <select id="race-to-select"><option value="1" selected>1</option><option value="3">3</option><option value="5">5</option><option value="7">7</option></select>
           <select id="shot-clock-select"><option value="0" selected>0</option><option value="30">30</option><option value="45">45</option></select>
@@ -158,20 +158,32 @@
         <div class="wardrobe-hint">✨ 點擊下方款式，右側 3D 球手與球桌即時換裝預覽！</div>
 
         <div class="w-group">
-          <div class="w-label">角色體型</div>
-          <div class="pill-seg" id="seg-body-type">
-            <button type="button" class="seg-btn active" data-val="male">🤵 紳士西裝男</button>
-            <button type="button" class="seg-btn" data-val="female">👩‍💼 幹練西裝女</button>
+          <div class="w-label">3A 寫實正裝選手</div>
+          <div class="pill-seg wrap" id="seg-character-id">
+            <button type="button" class="seg-btn active" data-val="james">🤵 James 黑西裝</button>
+            <button type="button" class="seg-btn" data-val="kenji">🤵 Kenji 亞裔精英</button>
+            <button type="button" class="seg-btn" data-val="daniel">🤵 Daniel 灰西裝</button>
+            <button type="button" class="seg-btn" data-val="sophia">👩‍💼 Sophia 條紋女</button>
+            <button type="button" class="seg-btn" data-val="olivia">👩‍💼 Olivia 黑西裝女</button>
           </div>
         </div>
 
         <div class="w-group">
           <div class="w-label">紳士帽款</div>
           <div class="pill-seg wrap" id="seg-hat-style">
-            <button type="button" class="seg-btn active" data-val="fedora">🎩 費多拉禮帽</button>
+            <button type="button" class="seg-btn active" data-val="none">🚫 俐落真髮</button>
+            <button type="button" class="seg-btn" data-val="fedora">🎩 費多拉禮帽</button>
             <button type="button" class="seg-btn" data-val="tophat">🎩 英倫高筒帽</button>
             <button type="button" class="seg-btn" data-val="flatcap">🧢 復古鴨舌帽</button>
             <button type="button" class="seg-btn gold-unlock" data-val="gold_tophat" data-req="apex">👑 金邊傳奇帽</button>
+          </div>
+        </div>
+
+        <div class="w-group">
+          <div class="w-label">弧面雷朋墨鏡</div>
+          <div class="pill-seg" id="seg-glasses">
+            <button type="button" class="seg-btn active" data-val="off">👀 寫實素顏</button>
+            <button type="button" class="seg-btn" data-val="noir">🕶 金框弧面墨鏡</button>
           </div>
         </div>
 
@@ -583,6 +595,7 @@
           <label class="set-row">
             <span>紳士帽款</span>
             <select id="set-hat-style">
+              <option value="none">🚫 俐落真髮（不戴帽）</option>
               <option value="fedora">🎩 紳士禮帽</option>
               <option value="tophat">🎩 英倫高筒帽</option>
               <option value="flatcap">🧢 復古鴨舌帽</option>

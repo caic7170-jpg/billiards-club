@@ -43,15 +43,15 @@ export class BilliardsScene3D {
     this.renderer.toneMappingExposure = 1.12;
     this.container.appendChild(this.renderer.domElement);
 
-    // 視角狀態：'fp' (第一人稱瞄準) | 'walk' (第一人稱自由走動觀察) | 'orbit' (3D自由) | 'top' (高空俯視)
-    this.cameraMode = 'fp';
+    // 視角狀態：'home_showcase' (首頁沉浸實景) | 'fp' (第一人稱瞄準) | 'walk' (第一人稱自由走動觀察) | 'orbit' (3D自由) | 'top' (高空俯視)
+    this.cameraMode = 'home_showcase';
     this.orbitYaw = -Math.PI * 0.5;
     this.orbitPitch = 0.62;
     this.orbitDist = 2.65;
     this.fpElevation = 0.34;
     this.walkPose = { x: -0.45, z: 1.55, yaw: -Math.PI / 2, pitch: -0.26, eyeY: 1.56 };
-    this.camPosCurrent = new THREE.Vector3(-2.1, 1.5, 0);
-    this.camTargetCurrent = new THREE.Vector3(0, TABLE_SURFACE_Y, 0);
+    this.camPosCurrent = new THREE.Vector3(3.12, TABLE_SURFACE_Y + 1.15, 2.55);
+    this.camTargetCurrent = new THREE.Vector3(-0.34, TABLE_SURFACE_Y + 0.24, 0.04);
 
     // 場景物件群組
     this.roomGroup = new THREE.Group();

@@ -232,7 +232,10 @@ export const CUE_SKINS = {
   }
 };
 
+export const CHARACTER_IDS = ['james', 'kenji', 'daniel', 'sophia', 'olivia', 'marcus'];
+
 export const HAT_STYLES = {
+  none:        { id: 'none',        name: '俐落真髮（不戴帽）' },
   fedora:      { id: 'fedora',      name: '紳士禮帽' },
   tophat:      { id: 'tophat',      name: '英倫高筒帽' },
   flatcap:     { id: 'flatcap',     name: '復古鴨舌帽' },
