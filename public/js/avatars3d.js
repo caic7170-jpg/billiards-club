@@ -551,14 +551,14 @@ export class AvatarManager3D {
   }
 
   /**
-   * 在酒館吧檯與沙發區部署 4 位獨立寫實正裝 3D VIP 觀眾（全員西裝正裝・追球轉頭・進球舉手鼓掌歡呼！）
+   * 在 4 張切斯特菲爾德真皮 VIP 觀賽單人沙發椅上部署 4 位寫實正裝觀眾（全程安坐觀戰、追球轉頭、進球鼓掌歡呼！）
    */
   initClubAudience() {
     const specs = [
-      { id: 'aud_1', characterId: 'marcus', colorIndex: 1, x: -3.25, z: -2.45 },
-      { id: 'aud_2', characterId: 'olivia', colorIndex: 3, x: -1.15, z: -2.75 },
-      { id: 'aud_3', characterId: 'daniel', colorIndex: 2, x:  2.55, z: -2.65 },
-      { id: 'aud_4', characterId: 'kenji',  colorIndex: 4, x: -3.55, z:  1.75 }
+      { id: 'aud_1', characterId: 'marcus', colorIndex: 1, x: -3.25, z: -2.65 },
+      { id: 'aud_2', characterId: 'olivia', colorIndex: 3, x: -1.15, z: -2.95 },
+      { id: 'aud_3', characterId: 'daniel', colorIndex: 2, x:  2.55, z: -2.85 },
+      { id: 'aud_4', characterId: 'kenji',  colorIndex: 4, x: -3.65, z:  2.05 }
     ];
 
     const existingIds = new Set(this.audience.map(a => a.id));
@@ -566,6 +566,7 @@ export class AvatarManager3D {
       if (existingIds.has(sp.id)) continue;
       if (!this.templates[sp.characterId]) continue;
       const entry = this.createRiggedAvatar({ ...sp, name: '', role: 'spectator', hatStyle: 'none', glasses: 'off' }, true);
+      entry.isSeated = true;
       entry.currentX = sp.x;
       entry.currentZ = sp.z;
       entry.currentYaw = Math.atan2(-sp.z, -sp.x);
@@ -1373,23 +1374,17 @@ export class AvatarManager3D {
   }
 
   /**
-   * 驅動首頁預覽角色＆4 位正裝 VIP 俱樂部現場觀眾（自然放鬆站姿、追球轉頭、進球舉手鼓掌歡呼！）
+   * 驅動首頁站立預覽角色 ＆ 4 位安坐於 VIP 沙發椅上的俱樂部現場觀眾（坐姿追球轉頭、進球坐著拍手歡呼！）
    */
   updateIdleOrAudiencePose(entry, dt, now, balls, isShowcase) {
     if (entry.cheerTimer > 0) entry.cheerTimer = Math.max(0, entry.cheerTimer - dt);
     const cheering = entry.cheerTimer > 0;
-    const bounce = (cheering && entry.cheerKind === 'big') ? Math.abs(Math.sin(now * 0.011 + entry.slotIndex)) * 0.042 : 0;
+    const seated = Boolean(entry.isSeated && !isShowcase);
 
     if (isShowcase) {
       entry.currentYaw = 0.88 + Math.sin(now * 0.0005) * 0.12;
     }
-    entry.root.position.set(entry.currentX, bounce, entry.currentZ);
-    entry.root.rotation.y = -entry.currentYaw;
 
-    this.resetEntryBindPose(entry);
-    entry.root.updateMatrixWorld(true);
-
-    const b = entry.bones;
     const fwdX = Math.cos(entry.currentYaw);
     const fwdZ = Math.sin(entry.currentYaw);
     const rightX = -fwdZ;
@@ -1398,14 +1393,57 @@ export class AvatarManager3D {
     const fwdAxis = new THREE.Vector3(fwdX, 0, fwdZ);
     const upAxis = new THREE.Vector3(0, 1, 0);
 
-    const breath = Math.sin(now * 0.002 + entry.slotIndex * 1.4) * 0.015;
-    this.applyWorldAxisRotation(b.Spine2, rightAxis, -(breath + (cheering && entry.cheerKind === 'ooh' ? 0.12 : 0)));
-    if (!cheering) {
-      this.applyWorldAxisRotation(b.LeftShoulder, fwdAxis, -0.13);
-      this.applyWorldAxisRotation(b.RightShoulder, fwdAxis, 0.13);
+    // 坐姿：重心穩穩落於真皮沙發坐墊（座面 Y = 0.45m），絕不懸空也不站起穿椅！
+    const seatDropY = seated ? (entry.isFemale ? -0.34 : -0.37) : 0;
+    const seatFwdShift = seated ? 0.03 : 0;
+    const rootX = entry.currentX + fwdX * seatFwdShift;
+    const rootZ = entry.currentZ + fwdZ * seatFwdShift;
+
+    entry.root.position.set(rootX, seatDropY, rootZ);
+    entry.root.rotation.y = -entry.currentYaw;
+
+    this.resetEntryBindPose(entry);
+    entry.root.updateMatrixWorld(true);
+
+    const b = entry.bones;
+    const breath = Math.sin(now * 0.002 + entry.slotIndex * 1.4) * 0.014;
+
+    if (seated) {
+      // 1) 坐姿上身姿態：平時優雅微靠椅背（+0.07），追球／進好球拍手時自然微微前傾投入觀戰！
+      let spineTilt = 0.07; // 正角 = 微微後靠椅背
+      if (cheering && entry.cheerKind === 'big') spineTilt = -0.15;
+      else if (cheering && entry.cheerKind === 'light') spineTilt = -0.06;
+      else if (cheering && entry.cheerKind === 'ooh') spineTilt = -0.12;
+      this.applyWorldAxisRotation(b.Spine, rightAxis, (spineTilt - breath) * 0.45);
+      this.applyWorldAxisRotation(b.Spine1, rightAxis, (spineTilt - breath) * 0.35);
+      this.applyWorldAxisRotation(b.Spine2, rightAxis, (spineTilt - breath) * 0.20);
+
+      // 2) 坐姿雙腿 2-Bone IK：大腿水平服貼在 0.45m 真皮坐墊上，膝蓋跨過前緣垂直下垂、皮鞋穩踩地板！
+      entry.root.updateMatrixWorld(true);
+      const footFwd = entry.isFemale ? 0.44 : 0.48;
+      const footSide = entry.isFemale ? 0.105 : 0.135;
+      const kneePole = new THREE.Vector3(fwdX * 0.65, 1.0, fwdZ * 0.65);
+      const lFoot = new THREE.Vector3(
+        entry.currentX + fwdX * footFwd - rightX * footSide,
+        0.075,
+        entry.currentZ + fwdZ * footFwd - rightZ * footSide
+      );
+      const rFoot = new THREE.Vector3(
+        entry.currentX + fwdX * footFwd + rightX * footSide,
+        0.075,
+        entry.currentZ + fwdZ * footFwd + rightZ * footSide
+      );
+      this.solveLegIK(entry, 'L', lFoot, kneePole);
+      this.solveLegIK(entry, 'R', rFoot, kneePole);
+    } else {
+      this.applyWorldAxisRotation(b.Spine2, rightAxis, -(breath + (cheering && entry.cheerKind === 'ooh' ? 0.12 : 0)));
+      if (!cheering) {
+        this.applyWorldAxisRotation(b.LeftShoulder, fwdAxis, -0.13);
+        this.applyWorldAxisRotation(b.RightShoulder, fwdAxis, 0.13);
+      }
     }
 
-    // 場邊觀眾即時轉頭追看檯面滾動的球！
+    // 3) 坐著即時轉頭追看檯面滾動的球！
     if (!isShowcase && balls?.length) {
       let focus = null;
       let maxSpd = 0.06;
@@ -1429,20 +1467,38 @@ export class AvatarManager3D {
     b.RightArm?.getWorldPosition(rSh);
 
     if (cheering && entry.cheerKind === 'big') {
-      const clapWave = Math.abs(Math.sin(now * 0.016 + entry.slotIndex));
-      const sep = 0.03 + clapWave * 0.17;
-      const mx = (lSh.x + rSh.x) * 0.5 + fwdX * 0.28;
-      const mz = (lSh.z + rSh.z) * 0.5 + fwdZ * 0.28;
-      const my = (lSh.y + rSh.y) * 0.5 + 0.18 + clapWave * 0.06;
-      this.solveArmIK(entry, 'L', new THREE.Vector3(mx - rightX * sep, my, mz - rightZ * sep), new THREE.Vector3(-rightX * 0.9, -0.35, -rightZ * 0.9), 'neutral');
-      this.solveArmIK(entry, 'R', new THREE.Vector3(mx + rightX * sep, my, mz + rightZ * sep), new THREE.Vector3(rightX * 0.9, -0.35, rightZ * 0.9), 'neutral');
-    } else if (cheering && entry.cheerKind === 'light') {
-      const sep = 0.03 + Math.abs(Math.sin(now * 0.014 + entry.slotIndex)) * 0.13;
+      // 坐著熱烈鼓掌歡呼（進好球／清台／絕殺！）
+      const clapWave = Math.abs(Math.sin(now * 0.017 + entry.slotIndex));
+      const sep = 0.025 + clapWave * 0.15;
       const mx = (lSh.x + rSh.x) * 0.5 + fwdX * 0.30;
       const mz = (lSh.z + rSh.z) * 0.5 + fwdZ * 0.30;
-      const my = (lSh.y + rSh.y) * 0.5 - 0.14;
-      this.solveArmIK(entry, 'L', new THREE.Vector3(mx - rightX * sep, my, mz - rightZ * sep), new THREE.Vector3(-rightX * 0.85, -0.6, -rightZ * 0.85), 'neutral');
-      this.solveArmIK(entry, 'R', new THREE.Vector3(mx + rightX * sep, my, mz + rightZ * sep), new THREE.Vector3(rightX * 0.85, -0.6, rightZ * 0.85), 'neutral');
+      const my = (lSh.y + rSh.y) * 0.5 - (seated ? 0.02 : -0.16) + clapWave * 0.04;
+      this.solveArmIK(entry, 'L', new THREE.Vector3(mx - rightX * sep, my, mz - rightZ * sep), new THREE.Vector3(-rightX * 0.9, -0.45, -rightZ * 0.9), 'neutral', 0.35);
+      this.solveArmIK(entry, 'R', new THREE.Vector3(mx + rightX * sep, my, mz + rightZ * sep), new THREE.Vector3(rightX * 0.9, -0.45, rightZ * 0.9), 'neutral', -0.35);
+    } else if (cheering && entry.cheerKind === 'light') {
+      // 坐姿胸前優雅紳士鼓掌！
+      const sep = 0.025 + Math.abs(Math.sin(now * 0.014 + entry.slotIndex)) * 0.12;
+      const mx = (lSh.x + rSh.x) * 0.5 + fwdX * 0.31;
+      const mz = (lSh.z + rSh.z) * 0.5 + fwdZ * 0.31;
+      const my = (lSh.y + rSh.y) * 0.5 - 0.16;
+      this.solveArmIK(entry, 'L', new THREE.Vector3(mx - rightX * sep, my, mz - rightZ * sep), new THREE.Vector3(-rightX * 0.85, -0.65, -rightZ * 0.85), 'neutral', 0.35);
+      this.solveArmIK(entry, 'R', new THREE.Vector3(mx + rightX * sep, my, mz + rightZ * sep), new THREE.Vector3(rightX * 0.85, -0.65, rightZ * 0.85), 'neutral', -0.35);
+    } else if (seated) {
+      // 安坐觀賽：手肘自然落於真皮扶手旁，雙手輕放膝蓋與扶手之間輕鬆看球！
+      const lHand = new THREE.Vector3(
+        entry.currentX + fwdX * 0.33 - rightX * 0.21,
+        entry.isFemale ? 0.60 : 0.63,
+        entry.currentZ + fwdZ * 0.33 - rightZ * 0.21
+      );
+      const rHand = new THREE.Vector3(
+        entry.currentX + fwdX * 0.33 + rightX * 0.21,
+        entry.isFemale ? 0.60 : 0.63,
+        entry.currentZ + fwdZ * 0.33 + rightZ * 0.21
+      );
+      const lPole = new THREE.Vector3(-fwdX * 0.55 - rightX * 0.82, -0.55, -fwdZ * 0.55 - rightZ * 0.82);
+      const rPole = new THREE.Vector3(-fwdX * 0.55 + rightX * 0.82, -0.55, -fwdZ * 0.55 + rightZ * 0.82);
+      this.solveArmIK(entry, 'L', lHand, lPole, 'neutral', -0.45);
+      this.solveArmIK(entry, 'R', rHand, rPole, 'neutral', 0.45);
     } else {
       const dropY = entry.isFemale ? 0.48 : 0.52;
       const lHand = new THREE.Vector3(lSh.x + fwdX * 0.045 - rightX * 0.045, lSh.y - dropY, lSh.z + fwdZ * 0.045 - rightZ * 0.045);

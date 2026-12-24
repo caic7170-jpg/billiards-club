@@ -426,6 +426,7 @@ export class BilliardsScene3D {
     this.buildBistroSet(3.9, 4.35);
     this.buildWhiskeyBar();
     this.buildChesterfieldLounge();
+    this.buildVipSpectatorSeats();
     this.buildWallDecorations();
     this.buildCofferedCeiling(moldingMat);
 
@@ -749,6 +750,127 @@ export class BilliardsScene3D {
     g.add(pole, lBase, lShade, floorGlow);
 
     this.roomGroup.add(g);
+  }
+
+  /**
+   * 建造 4 張頂級切斯特菲爾德真皮 VIP 觀賽單人沙發椅與圓形胡桃木邊桌（對應 4 位現場觀眾的專屬座位，面朝球桌中心！）
+   */
+  buildVipSpectatorSeats() {
+    const seats = [
+      { x: -3.25, z: -2.65, sideTable: true },
+      { x: -1.15, z: -2.95, sideTable: false },
+      { x:  2.55, z: -2.85, sideTable: true },
+      { x: -3.65, z:  2.05, sideTable: true }
+    ];
+
+    const leatherMat = new THREE.MeshPhysicalMaterial({
+      color: '#3c1b15',
+      roughness: 0.42,
+      metalness: 0.05,
+      clearcoat: 0.35
+    });
+    const cushionMat = new THREE.MeshPhysicalMaterial({
+      color: '#48221a',
+      roughness: 0.46,
+      metalness: 0.04,
+      clearcoat: 0.28
+    });
+    const walnutMat = new THREE.MeshPhysicalMaterial({
+      color: '#2a160e',
+      roughness: 0.30,
+      clearcoat: 0.55
+    });
+    const brassMat = new THREE.MeshStandardMaterial({ color: '#d4a64a', metalness: 0.88, roughness: 0.22 });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: '#f2b84b', roughness: 0.08, clearcoat: 1.0, transparent: true, opacity: 0.82
+    });
+
+    for (const sp of seats) {
+      const yaw = Math.atan2(-sp.z, -sp.x);
+      const chair = new THREE.Group();
+      chair.position.set(sp.x, 0, sp.z);
+      chair.rotation.y = -yaw; // 座椅局部 +X 精準面朝球桌中心 (0, 0)！
+
+      // 4 支錐形胡桃木椅腳＋黃銅腳套
+      for (const lx of [-0.24, 0.24]) {
+        for (const lz of [-0.27, 0.27]) {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.017, 0.26, 10), walnutMat);
+          leg.position.set(lx, 0.13, lz);
+          const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.017, 0.05, 10), brassMat);
+          tip.position.set(lx, 0.025, lz);
+          chair.add(leg, tip);
+        }
+      }
+
+      // 實木底座框架與加厚真皮坐墊（座面頂高 Y = 0.45m，精準吻合坐姿大腿底面！）
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.09, 0.66), walnutMat);
+      frame.position.set(0.02, 0.28, 0);
+      frame.receiveShadow = true;
+      const seatCushion = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.13, 0.58), cushionMat);
+      seatCushion.position.set(0.04, 0.385, 0);
+      seatCushion.receiveShadow = true;
+      // 坐墊前緣圓潤包邊
+      const frontRoll = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.064, 0.58, 14), cushionMat);
+      frontRoll.rotation.x = Math.PI / 2;
+      frontRoll.position.set(0.31, 0.386, 0);
+      chair.add(frame, seatCushion, frontRoll);
+
+      // 微後傾切斯特菲爾德拉扣真皮靠背（位於 X = -0.22m 後方）
+      const backGroup = new THREE.Group();
+      backGroup.position.set(-0.24, 0.42, 0);
+      backGroup.rotation.z = 0.14; // 微向後仰 ~8°，坐姿極度舒適自然！
+      const backrest = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.62, 0.64), leatherMat);
+      backrest.position.set(-0.04, 0.31, 0);
+      backrest.castShadow = true;
+      const topCrest = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.082, 0.64, 14), leatherMat);
+      topCrest.rotation.x = Math.PI / 2;
+      topCrest.position.set(-0.04, 0.62, 0);
+      backGroup.add(backrest, topCrest);
+
+      // 經典黃銅拉扣點綴
+      for (const rowY of [0.22, 0.42]) {
+        for (const colZ of [-0.18, 0, 0.18]) {
+          const stud = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 6), brassMat);
+          stud.position.set(0.042, rowY, colZ);
+          backGroup.add(stud);
+        }
+      }
+      chair.add(backGroup);
+
+      // 雙側真皮捲曲扶手（頂高 Y = 0.65m）＋前緣黃銅鉚釘飾條
+      for (const sz of [-0.33, 0.33]) {
+        const armSide = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.30, 0.10), leatherMat);
+        armSide.position.set(0.02, 0.46, sz);
+        const armRoll = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.062, 0.58, 14), leatherMat);
+        armRoll.rotation.z = Math.PI / 2;
+        armRoll.position.set(0.03, 0.61, sz);
+        const armCap = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.012, 14), brassMat);
+        armCap.rotation.z = Math.PI / 2;
+        armCap.position.set(0.32, 0.61, sz);
+        chair.add(armSide, armRoll, armCap);
+      }
+
+      // 貴賓胡桃木黃銅圓形邊桌與威士忌酒杯（擺在座椅右側增添俱樂部包廂氛圍！）
+      if (sp.sideTable) {
+        const tbl = new THREE.Group();
+        tbl.position.set(0.10, 0, 0.64);
+        const tTop = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.20, 0.032, 20), walnutMat);
+        tTop.position.y = 0.56;
+        const tRim = new THREE.Mesh(new THREE.TorusGeometry(0.20, 0.008, 8, 24), brassMat);
+        tRim.rotation.x = Math.PI / 2;
+        tRim.position.y = 0.56;
+        const tStem = new THREE.Mesh(new THREE.CylinderGeometry(0.020, 0.028, 0.54, 10), brassMat);
+        tStem.position.y = 0.28;
+        const tBase = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.024, 18), walnutMat);
+        tBase.position.y = 0.012;
+        const drink = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.026, 0.085, 12), glassMat);
+        drink.position.set(0.02, 0.615, -0.02);
+        tbl.add(tTop, tRim, tStem, tBase, drink);
+        chair.add(tbl);
+      }
+
+      this.roomGroup.add(chair);
+    }
   }
 
   /**
