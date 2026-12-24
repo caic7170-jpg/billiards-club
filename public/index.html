@@ -119,10 +119,17 @@
         <!-- 線上連線 -->
         <div class="dock-box">
           <button id="btn-create-online" class="btn btn-primary btn-lg full-w">🌐 建立線上連線房間</button>
-          <div class="join-row" style="margin-top:8px;">
+          <label class="check-row compact-check">
+            <input id="online-public-check" type="checkbox" checked />
+            <span>公開至「公開對戰大廳」（開放球友加入／觀戰）</span>
+          </label>
+          <div class="join-row" style="margin-top:7px;">
             <input id="join-code-input" type="text" maxlength="6" placeholder="輸入好友 4 碼房號" />
             <button id="btn-join-room" class="btn btn-accent">加入</button>
           </div>
+          <button id="btn-open-public-rooms" class="btn btn-ghost btn-sm full-w" type="button" style="margin-top:7px;">
+            🌐 瀏覽公開對戰大廳 <span id="public-rooms-count" class="count-pill">0</span>
+          </button>
         </div>
 
         <!-- AI 對戰 -->
@@ -165,6 +172,15 @@
             <button type="button" class="seg-btn" data-val="daniel">🤵 Daniel 灰西裝</button>
             <button type="button" class="seg-btn" data-val="sophia">👩‍💼 Sophia 條紋女</button>
             <button type="button" class="seg-btn" data-val="olivia">👩‍💼 Olivia 黑西裝女</button>
+          </div>
+        </div>
+
+        <div class="w-group">
+          <div class="w-label">🏛 3A 球館場景氛圍</div>
+          <div class="pill-seg wrap" id="seg-venue-theme">
+            <button type="button" class="seg-btn active" data-val="whiskey">🥃 暗黑威士忌壁爐</button>
+            <button type="button" class="seg-btn" data-val="crucible">🏆 世錦賽劇院</button>
+            <button type="button" class="seg-btn" data-val="loft">☀️ 紐約陽光閣樓</button>
           </div>
         </div>
 
@@ -398,20 +414,27 @@
           </div>
           <button id="btn-place-cue" class="tool-btn accent hidden">✋ 移動母球 (B)</button>
           <button id="btn-aim-guide" class="tool-btn active" title="切換輔助瞄準線 (G)：完整 / 短線 / 關閉">🎯 輔助線：完整</button>
+          <button id="btn-hawkeye" class="tool-btn hidden" title="手動開關上一桿 3D 鷹眼軌跡覆層 (H)">🔬 鷹眼</button>
           <button id="btn-replay" class="tool-btn hidden" title="0.4x 慢動作重播上一桿">🎬 重播</button>
-          <button id="btn-undo" class="tool-btn hidden" title="復位上一桿">↩ 復位</button>
+          <button id="btn-undo" class="tool-btn hidden" title="單人練習：瞬間還原上一桿球位重新演練 (R)">🔁 重打上一球</button>
         </div>
         <div class="toolbar-row">
           <div class="taunt-menu-wrap">
             <button id="btn-taunt" class="tool-btn" title="做一個 3D 紳士嘲諷動作 (F 快捷鍵)">😏 嘲諷</button>
             <div id="taunt-popover" class="taunt-popover hidden">
+              <button class="taunt-opt hot" data-taunt="bird">🖕 比中指</button>
+              <button class="taunt-opt" data-taunt="throat">💀 割喉宣戰</button>
+              <button class="taunt-opt" data-taunt="cry">😭 抹淚嘲諷</button>
+              <button class="taunt-opt" data-taunt="shrug">🤷 兩手一攤</button>
+              <button class="taunt-opt" data-taunt="kiss">😘 飛吻挑釁</button>
+              <button class="taunt-opt" data-taunt="flex">💪 亮肌炫耀</button>
               <button class="taunt-opt" data-taunt="beckon">😏 就這？來啊！</button>
               <button class="taunt-opt" data-taunt="clap">👏 慢動作鼓掌</button>
               <button class="taunt-opt" data-taunt="hattip">🎩 扶帽耍帥</button>
               <button class="taunt-opt" data-taunt="yawn">🥱 看錶催促</button>
             </div>
           </div>
-          <button id="btn-chalk-rub" class="tool-btn" title="真實擦巧克動作與音效 (X)">🧊 擦巧克</button>
+          <button id="btn-chalk-rub" class="tool-btn" title="真實擦巧克動作並補滿 100% 抓力防滑桿 (X)">🧊 擦巧克 <span id="chalk-pct-pill" class="chalk-pct-pill">100%</span></button>
           <button id="btn-chalk-toss" class="tool-btn" title="丟一塊巧克粉 (T)">🟦 丟巧克</button>
           <button id="btn-hud-career" class="tool-btn" title="查看生涯數據、段位徽章與俱樂部排行">🏆 生涯</button>
           <button id="btn-open-settings" class="tool-btn gold-pill" title="開啟畫質、靈敏度、外觀與音效設定">⚙️ 設定</button>
@@ -460,6 +483,7 @@
         </div>
         <div id="power-value" class="power-value">0%</div>
         <button id="btn-fire-shot" class="btn btn-primary btn-xs">出桿</button>
+        <button id="btn-mouse-stroke" class="nudge-btn sub full-w" type="button" title="切換左鍵滑鼠推拉桿模式（平常在瞄準視角按住右鍵往後拉＋前推即可直接推拉出桿！）">🖱 推拉桿</button>
       </div>
 
       <div class="spin-widget">
@@ -479,6 +503,13 @@
         <input id="elev-slider" type="range" min="0" max="64" step="2" value="0" />
         <button id="btn-reset-elev" class="btn-link">平桿</button>
       </div>
+    </div>
+
+    <!-- 場邊觀戰／等候擊球即時觀眾鼓掌喝采按鈕 -->
+    <div id="spectator-cheer-bar" class="spectator-cheer-bar hidden">
+      <span class="cheer-tag">場邊互動</span>
+      <button id="btn-cheer-light" class="pro-chip" type="button" title="帶動全場 VIP 觀眾鼓掌！">👏 鼓掌</button>
+      <button id="btn-cheer-big" class="pro-chip gold" type="button" title="帶動全場 VIP 觀眾熱烈喝采！">🔥 喝采</button>
     </div>
 
     <!-- 精彩進球慢動作電影重播覆蓋條 -->
@@ -531,7 +562,8 @@
         <ul>
           <li><b>三段精密微調瞄準：</b>滑鼠左鍵左右拖曳或 <code>A / D</code>、<code>← / →</code>；按住 <code>Shift</code> 進入 <b>0.12× 狙擊微調</b>；按住 <code>Alt</code> 或點右側 <code>◀ ▶</code> 按鈕可作 <b>0.1° 像素級超細步進</b>！按 <code>N</code> 可一鍵切向下一顆目標球。</li>
           <li><b>瞄準光學放大鏡：</b>第一人稱瞄準時按住 <code>Ctrl</code>（或點右側 <code>🔍 放大</code>）可平滑拉近視野看清遠距薄切撞點，完全無運鏡晃動。</li>
-          <li><b>精密控力出桿：</b>按住空白鍵 <code>Space</code> 蓄力放開擊球（輕力段自動減速；同時按住 <code>Shift + Space</code> 可超慢速鎖定精準力道％；按 <code>Esc</code> 取消），或下拉右側帶刻度力道條。</li>
+          <li><b>精密控力與滑鼠推拉出桿（Mouse Stroke）：</b>按住空白鍵 <code>Space</code> 蓄力放開擊球（<code>Shift+Space</code> 慢控、<code>Esc</code> 取消），或在瞄準視角按住<b>滑鼠右鍵</b>（或點右側 <code>🖱 推拉桿</code> 改用左鍵）往後拉桿再往前推出桿！</li>
+          <li><b>真實巧克耗損與 3D 鷹眼實驗室：</b>連續出桿會逐漸消耗皮頭巧克殘量，低於 22% 打大塞容易滑桿，隨時按 <code>X</code> 擦巧克補滿 100%！每打完一桿可手動按 <code>H</code> 或點 <code>🔬 鷹眼</code> 檢視 3D 軌跡，單人練習按 <code>R</code> 瞬間重打上一球。</li>
           <li><b>母球打點與高低桿預判：</b>拖曳右下角母球紅點（按住 <code>Shift</code> 可超細拖曳）；完整輔助線會自然畫出高低桿彎曲分離軌跡。</li>
           <li><b>擺放自由球：</b>開球、對手犯規，或<b>單人練習時隨時按 <code>B</code></b>，可自由拖放母球練習任何球型！</li>
           <li><b>自由走動觀察：</b>隨時按 <code>E</code>（或按 <code>W / S</code> 起身、點擊「🚶 走動」）用 <code>W A S D</code> 繞桌走動、滑鼠環顧、按 <code>C</code> 或滾輪彎腰看球；輪到自己時按 <code>E</code> 回來俯身出桿。</li>
@@ -570,6 +602,14 @@
               <option value="cinema" selected>✨ 電影泛光（半解析 Bloom · 60–120FPS）</option>
               <option value="pro120">⚡ 120FPS 競技極速（關閉 Bloom · 滿血高刷）</option>
               <option value="fast">🔋 省電流暢模式（筆電／內顯推薦）</option>
+            </select>
+          </label>
+          <label class="set-row">
+            <span>🏛 球館場景氛圍</span>
+            <select id="set-venue-theme">
+              <option value="whiskey">🥃 暗黑威士忌壁爐俱樂部</option>
+              <option value="crucible">🏆 英國世錦賽劇院</option>
+              <option value="loft">☀️ 紐約午後陽光閣樓</option>
             </select>
           </label>
           <label class="set-row">
@@ -654,6 +694,8 @@
           <div class="set-checks">
             <label><input id="set-bgm-on" type="checkbox" /> <span>開啟暗黑酒館爵士輕音樂</span></label>
             <label><input id="set-referee-voice" type="checkbox" checked /> <span>👏 開啟俱樂部現場觀眾掌聲與歡呼</span></label>
+            <label><input id="set-chalk-wear" type="checkbox" checked /> <span>🧱 啟用真實巧克耗損（低巧克打大塞會滑桿）</span></label>
+            <label><input id="set-mouse-stroke" type="checkbox" checked /> <span>🖱 啟用滑鼠右鍵推拉出桿（Mouse Stroke）</span></label>
             <label><input id="set-auto-replay" type="checkbox" checked /> <span>最後一顆致勝球自動 0.4× 慢動作重播</span></label>
             <label><input id="set-show-minimap" type="checkbox" checked /> <span>顯示左上戰術雷達小地圖</span></label>
             <label><input id="set-show-fps" type="checkbox" checked /> <span>顯示即時 FPS 幀率計數器</span></label>
@@ -701,6 +743,25 @@
       </div>
       <div id="challenges-cat-tabs" class="tab-bar"></div>
       <div id="challenges-grid" class="challenges-grid"></div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       🌐 線上公開對戰大廳（即時查看全場公開房、一鍵加入對戰或進場觀戰！）
+       ========================================================= -->
+  <div id="public-rooms-modal" class="overlay-backdrop hidden">
+    <div class="glass-card modal-card public-rooms-card">
+      <div class="modal-head">
+        <div>
+          <h2>🌐 線上公開對戰大廳</h2>
+          <p class="modal-sub-note">免記房號！一鍵加入全球球友公開對戰房，或進場坐上 VIP 席觀戰拍手。</p>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button id="btn-refresh-public-rooms" class="btn btn-accent btn-sm" type="button">🔄 重新整理</button>
+          <button id="btn-close-public-rooms" class="btn btn-ghost btn-sm" type="button">關閉</button>
+        </div>
+      </div>
+      <div id="public-rooms-list" class="public-rooms-list"></div>
     </div>
   </div>
 

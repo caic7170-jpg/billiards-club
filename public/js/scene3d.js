@@ -23,11 +23,90 @@ export const FELT_THEMES = {
   obsidian: { name: '午夜黑金', felt: '#262c36', accent: '#171b22', cushion: '#1d222b' }
 };
 
+export const VENUE_THEMES = {
+  whiskey: {
+    name: '🥃 暗黑威士忌俱樂部',
+    bg: '#120d0c',
+    fog: '#120d0c',
+    fogDensity: 0.032,
+    exposure: 1.12,
+    hemiSky: '#ffe6c8',
+    hemiGround: '#221814',
+    hemiInt: 0.62,
+    hallColor: '#ffd7a6',
+    hallInt: 1.28,
+    rimWarmColor: '#ffe2b8',
+    rimWarmInt: 0.85,
+    rimCoolColor: '#9dc2f0',
+    rimCoolInt: 0.38,
+    lampColor: '#fff0d6',
+    lampInt: 3.7,
+    wallLightInt: 1.45,
+    wallUpper: '#211715',
+    floorTint: '#ffffff',
+    wainscotTint: '#ffffff',
+    ceilColor: '#140e0c',
+    moteColor: '#ffe4b5',
+    moteOpacity: 0.36
+  },
+  crucible: {
+    name: '🏆 英國世錦賽劇院',
+    bg: '#080b14',
+    fog: '#080b14',
+    fogDensity: 0.038,
+    exposure: 1.16,
+    hemiSky: '#d4e4ff',
+    hemiGround: '#0d1222',
+    hemiInt: 0.50,
+    hallColor: '#dbeafe',
+    hallInt: 0.95,
+    rimWarmColor: '#fde68a',
+    rimWarmInt: 0.95,
+    rimCoolColor: '#60a5fa',
+    rimCoolInt: 0.62,
+    lampColor: '#f8fbff',
+    lampInt: 4.5,
+    wallLightInt: 0.55,
+    wallUpper: '#0e1526',
+    floorTint: '#6c758a',
+    wainscotTint: '#635c6e',
+    ceilColor: '#070a12',
+    moteColor: '#bfdbfe',
+    moteOpacity: 0.24
+  },
+  loft: {
+    name: '☀️ 紐約午後陽光閣樓',
+    bg: '#322923',
+    fog: '#352b24',
+    fogDensity: 0.016,
+    exposure: 1.28,
+    hemiSky: '#fff7e6',
+    hemiGround: '#594230',
+    hemiInt: 1.15,
+    hallColor: '#fff0cf',
+    hallInt: 1.75,
+    rimWarmColor: '#ffe0a3',
+    rimWarmInt: 1.55,
+    rimCoolColor: '#cfe4ff',
+    rimCoolInt: 0.58,
+    lampColor: '#fff6e3',
+    lampInt: 3.2,
+    wallLightInt: 0.90,
+    wallUpper: '#57483d',
+    floorTint: '#edd7b8',
+    wainscotTint: '#d8be9c',
+    ceilColor: '#3a3028',
+    moteColor: '#fff1cc',
+    moteOpacity: 0.44
+  }
+};
+
 export class BilliardsScene3D {
   constructor(container) {
     this.container = container;
     this.modeId = null;
     this.feltTheme = 'default';
+    this.venueTheme = 'whiskey';
 
     // 渲染器與場景（深邃暖棕暗黑酒館基調）
     this.scene = new THREE.Scene();
@@ -160,7 +239,9 @@ export class BilliardsScene3D {
     this.buildClubRoom();
     this.buildCueStick();
     this.buildAimHelpers();
+    this.buildHawkEyeGroup();
     this.buildTable('nineball');
+    this.setVenueTheme('whiskey');
     this.resize();
   }
 
@@ -264,7 +345,7 @@ export class BilliardsScene3D {
    * 建造高級暗黑紳士酒館（雕花實木護牆板、復古酒館圓桌椅與威士忌酒杯、高櫃球桿牆與暖金壁燈光影）
    */
   buildClubRoom() {
-    // 溫暖高對比暗黑酒館電影光影 ＋ V7 人物專屬三點輪廓補光（讓 3D 西裝紳士肩線、翻領與五官清晰立體絕不黑一團！）
+    // 溫暖高對比暗黑酒館電影光影 ＋ V7 人物專屬三點輪廓補光（支援三套球館場景即時一鍵切換！）
     const hemi = new THREE.HemisphereLight('#ffe6c8', '#221814', 0.62);
     this.scene.add(hemi);
 
@@ -294,6 +375,7 @@ export class BilliardsScene3D {
       return spot;
     };
     this.lampLights = [makeLampLight(-0.85), makeLampLight(0.85)];
+    this.roomLights = { hemi, hallGlow, charRimWarm, charRimCool, wallLights: [] };
 
     // 微弱暖色側面輪廓補光，勾勒西裝肩線、禮帽邊緣與實木球桌桌腳立體木紋
     const rimFill = new THREE.DirectionalLight('#ffd9b3', 0.48);
@@ -316,17 +398,19 @@ export class BilliardsScene3D {
     floorBump.wrapS = THREE.RepeatWrapping;
     floorBump.wrapT = THREE.RepeatWrapping;
     floorBump.repeat.set(8, 7);
+    const floorMat = new THREE.MeshPhysicalMaterial({
+      map: floorTex,
+      bumpMap: floorBump,
+      bumpScale: 0.004,
+      roughness: 0.36,
+      metalness: 0.06,
+      clearcoat: 0.38,
+      clearcoatRoughness: 0.28
+    });
+    this.floorMat = floorMat;
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(16, 14),
-      new THREE.MeshPhysicalMaterial({
-        map: floorTex,
-        bumpMap: floorBump,
-        bumpScale: 0.004,
-        roughness: 0.36,
-        metalness: 0.06,
-        clearcoat: 0.38,
-        clearcoatRoughness: 0.28
-      })
+      floorMat
     );
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
@@ -334,6 +418,8 @@ export class BilliardsScene3D {
 
     // 四周奢華桃花心木雕花框格護牆板（Wainscoting）＋深酒棕灰泥上牆
     const wallUpperMat = new THREE.MeshStandardMaterial({ color: '#211715', roughness: 0.90 });
+    this.wallUpperMat = wallUpperMat;
+    this.wainscotMats = [];
     const wainscotTex = this.createWainscotingTexture();
     wainscotTex.wrapS = THREE.RepeatWrapping;
     wainscotTex.wrapT = THREE.ClampToEdgeWrapping;
@@ -364,6 +450,7 @@ export class BilliardsScene3D {
         roughness: 0.42,
         clearcoat: 0.35
       });
+      this.wainscotMats.push(panelMat);
 
       const panel = new THREE.Mesh(new THREE.BoxGeometry(w.w, 1.58, 0.07), panelMat);
       panel.position.set(w.pos[0], 0.79, w.pos[2]);
@@ -393,6 +480,7 @@ export class BilliardsScene3D {
 
       const wallLight = new THREE.PointLight('#ffbf75', 1.45, 7.5, 1.6);
       wallLight.position.set(sx, 2.35, sz + zIn * 3.5);
+      this.roomLights.wallLights.push(wallLight);
       this.roomGroup.add(wallLight);
     }
 
@@ -428,6 +516,9 @@ export class BilliardsScene3D {
     this.buildChesterfieldLounge();
     this.buildVipSpectatorSeats();
     this.buildWallDecorations();
+    this.buildClubFireplace();
+    this.buildCrucibleArenaDecor();
+    this.buildSunlitLoftWindows();
     this.buildCofferedCeiling(moldingMat);
 
     // 球桌正上方三頭復古黃銅鍊條＋墨綠燈罩吊燈架（含燈絲暖光與光束內飄浮金色光塵！）
@@ -551,7 +642,315 @@ export class BilliardsScene3D {
 
     this.lampMeshGroup = lampGroup;
     this.roomGroup.add(lampGroup);
-    this.freezeStaticGroup(this.roomGroup, [this.lampMeshGroup, this.ceilingGroup]);
+    this.freezeStaticGroup(this.roomGroup, [
+      this.lampMeshGroup,
+      this.ceilingGroup,
+      this.whiskeyBarGroup,
+      this.fireplaceGroup,
+      this.crucibleGroup,
+      this.loftGroup
+    ]);
+  }
+
+  /**
+   * 🔥 英式紳士俱樂部雕花壁爐與動態微搖曳爐火（位於遠側 -Z 牆金色「9」油畫正下方，在暗黑威士忌球館綻放溫暖壁爐光影！）
+   */
+  buildClubFireplace() {
+    const g = new THREE.Group();
+    g.position.set(3.60, 0, -5.32);
+
+    const walnutMat = new THREE.MeshPhysicalMaterial({ color: '#29150d', roughness: 0.30, clearcoat: 0.55 });
+    const marbleMat = new THREE.MeshPhysicalMaterial({ color: '#1b191a', roughness: 0.18, clearcoat: 0.85 });
+    const brickMat = new THREE.MeshStandardMaterial({ color: '#3b1e16', roughness: 0.92 });
+    const ironMat = new THREE.MeshStandardMaterial({ color: '#16171a', metalness: 0.85, roughness: 0.42 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: '#d4a64a', metalness: 0.88, roughness: 0.22 });
+
+    // 大理石爐台底座
+    const hearth = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.08, 0.62), marbleMat);
+    hearth.position.set(0, 0.04, 0.14);
+    hearth.receiveShadow = true;
+    g.add(hearth);
+
+    // 雕花胡桃木壁爐左右立柱與頂部壁爐架（Mantel）
+    for (const px of [-0.72, 0.72]) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.38, 0.44), walnutMat);
+      col.position.set(px, 0.73, 0);
+      g.add(col);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.08, 0.48), walnutMat);
+      cap.position.set(px, 1.40, 0.02);
+      g.add(cap);
+    }
+    const header = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.24, 0.46), walnutMat);
+    header.position.set(0, 1.30, 0.01);
+    const mantel = new THREE.Mesh(new THREE.BoxGeometry(1.90, 0.085, 0.56), walnutMat);
+    mantel.position.set(0, 1.48, 0.04);
+    const brassTrim = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.024, 0.025), brassMat);
+    brassTrim.position.set(0, 1.18, 0.24);
+    g.add(header, mantel, brassTrim);
+
+    // 內部紅磚耐火爐膛與鑄鐵柴火架
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(1.20, 1.12, 0.08), brickMat);
+    backWall.position.set(0, 0.64, -0.16);
+    const emberBed = new THREE.Mesh(
+      new THREE.BoxGeometry(0.92, 0.06, 0.28),
+      new THREE.MeshBasicMaterial({ color: '#ff5a1f' })
+    );
+    emberBed.position.set(0, 0.12, 0.02);
+    g.add(backWall, emberBed);
+
+    // 兩根炙紅原木柴薪＋鑄鐵爐柵
+    const logMat = new THREE.MeshStandardMaterial({ color: '#24140d', roughness: 0.95, emissive: '#6e1e08', emissiveIntensity: 0.55 });
+    for (const [lx, ry, rz] of [[-0.08, 0.22, 0.06], [0.10, -0.30, -0.05]]) {
+      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.64, 10), logMat);
+      log.rotation.z = Math.PI / 2 + rz;
+      log.rotation.y = ry;
+      log.position.set(lx, 0.21, 0.04);
+      g.add(log);
+    }
+    for (let i = -3; i <= 3; i++) {
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.36, 8), ironMat);
+      bar.position.set(i * 0.13, 0.24, 0.22);
+      g.add(bar);
+    }
+    const fenderRail = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.025, 0.025), brassMat);
+    fenderRail.position.set(0, 0.42, 0.22);
+    g.add(fenderRail);
+
+    // 三層動態柔光火焰舌（在 render() 中以非同步正弦搖曳，極致真實氛圍且零效能負擔！）
+    this.fireplaceFlames = [];
+    const flameSpecs = [
+      { x: -0.14, h: 0.34, r: 0.11, col: '#ff6a1a', phase: 0.0 },
+      { x:  0.02, h: 0.44, r: 0.13, col: '#ff9d2e', phase: 1.7 },
+      { x:  0.16, h: 0.30, r: 0.10, col: '#ff5214', phase: 3.1 },
+      { x:  0.00, h: 0.26, r: 0.07, col: '#ffe27a', phase: 0.9 }
+    ];
+    for (const f of flameSpecs) {
+      const mesh = new THREE.Mesh(
+        new THREE.ConeGeometry(f.r, f.h, 10),
+        new THREE.MeshBasicMaterial({
+          color: f.col,
+          transparent: true,
+          opacity: 0.88,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        })
+      );
+      mesh.position.set(f.x, 0.22 + f.h * 0.5, 0.03);
+      mesh.userData = { baseY: 0.22 + f.h * 0.5, baseX: f.x, phase: f.phase };
+      this.fireplaceFlames.push(mesh);
+      g.add(mesh);
+    }
+
+    // 壁爐暖橘點光源（隨火焰微閃，灑在右側地板與胡桃木邊框上！）
+    this.fireplaceLight = new THREE.PointLight('#ff7b29', 2.4, 8.2, 1.5);
+    this.fireplaceLight.position.set(0, 0.62, 0.52);
+    g.add(this.fireplaceLight);
+
+    this.fireplaceGroup = g;
+    this.roomGroup.add(g);
+  }
+
+  /**
+   * 🏆 英國克魯斯堡世錦賽劇院專屬裝飾（發光賽事主背板、深海藍絨幕簾與劇院聚光燈陣，切至 crucible 主題時登場！）
+   */
+  buildCrucibleArenaDecor() {
+    const g = new THREE.Group();
+    g.visible = false;
+
+    // 賽事高質感背光橫幅看板（掛於遠牆正中上方 y = 3.18）
+    const bc = document.createElement('canvas');
+    bc.width = 1024;
+    bc.height = 180;
+    const bctx = bc.getContext('2d');
+    const bg = bctx.createLinearGradient(0, 0, 1024, 180);
+    bg.addColorStop(0, '#091124');
+    bg.addColorStop(0.5, '#132245');
+    bg.addColorStop(1, '#091124');
+    bctx.fillStyle = bg;
+    bctx.fillRect(0, 0, 1024, 180);
+    bctx.strokeStyle = '#e5b95c';
+    bctx.lineWidth = 6;
+    bctx.strokeRect(8, 8, 1008, 164);
+    bctx.fillStyle = '#facc15';
+    bctx.font = '800 44px Georgia, "Microsoft JhengHei", serif';
+    bctx.textAlign = 'center';
+    bctx.textBaseline = 'middle';
+    bctx.fillText('WORLD CHAMPIONSHIP · CRUCIBLE ARENA', 512, 74);
+    bctx.fillStyle = '#93c5fd';
+    bctx.font = '600 22px "Segoe UI", sans-serif';
+    bctx.fillText('MASTER SERIES  ·  LIVE TELEVISION TABLE', 512, 130);
+    const bTex = new THREE.CanvasTexture(bc);
+    bTex.colorSpace = THREE.SRGBColorSpace;
+
+    // 世錦賽劇院全寬皇家藍金電視轉播主背板（於 Crucible 主題取代酒吧牆，打造震撼世界錦標賽現場！）
+    const stageWall = new THREE.Mesh(
+      new THREE.BoxGeometry(5.6, 2.75, 0.16),
+      new THREE.MeshPhysicalMaterial({ color: '#0c1833', roughness: 0.55, metalness: 0.25, clearcoat: 0.2 })
+    );
+    stageWall.position.set(-2.35, 1.42, -5.36);
+    g.add(stageWall);
+
+    const banner = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.1, 0.92),
+      new THREE.MeshBasicMaterial({ map: bTex })
+    );
+    banner.position.set(-2.35, 2.18, -5.24);
+    g.add(banner);
+
+    // 左牆同步掛載世錦賽劇院發光副看板（首頁展示舞台與側拍都能一眼看到克魯斯堡藍金賽事氛圍！）
+    const sideBanner = new THREE.Mesh(
+      new THREE.PlaneGeometry(4.4, 0.78),
+      new THREE.MeshBasicMaterial({ map: bTex })
+    );
+    sideBanner.position.set(-6.86, 2.32, -2.10);
+    sideBanner.rotation.y = Math.PI / 2;
+    g.add(sideBanner);
+
+    // 劇院藍寶石天頂聚光補光
+    const crucibleBlueGlow = new THREE.PointLight('#3b82f6', 2.8, 13.0, 1.35);
+    crucibleBlueGlow.position.set(-2.2, 2.85, -3.4);
+    g.add(crucibleBlueGlow);
+
+    // 賽場四週高對比發光香檳金舞台地框（勾勒世錦賽電視轉播區！）
+    const borderMat = new THREE.MeshBasicMaterial({ color: '#d4a64a', transparent: true, opacity: 0.42 });
+    const stageW = 6.2;
+    const stageD = 4.6;
+    for (const sz of [-stageD / 2, stageD / 2]) {
+      const strip = new THREE.Mesh(new THREE.PlaneGeometry(stageW, 0.04), borderMat);
+      strip.rotation.x = -Math.PI / 2;
+      strip.position.set(0, 0.004, sz);
+      g.add(strip);
+    }
+    for (const sx of [-stageW / 2, stageW / 2]) {
+      const strip = new THREE.Mesh(new THREE.PlaneGeometry(0.04, stageD), borderMat);
+      strip.rotation.x = -Math.PI / 2;
+      strip.position.set(sx, 0.004, 0);
+      g.add(strip);
+    }
+
+    // 兩側劇院深藍天鵝絨低調轉播光帶
+    const ledMat = new THREE.MeshBasicMaterial({ color: '#3b82f6', transparent: true, opacity: 0.55 });
+    for (const lx of [-6.86, 6.86]) {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.05, 9.6), ledMat);
+      strip.position.set(lx, 3.55, 0);
+      g.add(strip);
+    }
+
+    this.crucibleGroup = g;
+    this.roomGroup.add(g);
+  }
+
+  /**
+   * ☀️ 紐約午後陽光閣樓專屬大面拱形工業風落地窗與金色斜射陽光束（切至 loft 主題時登場！）
+   */
+  buildSunlitLoftWindows() {
+    const g = new THREE.Group();
+    g.visible = false;
+
+    const frameMat = new THREE.MeshStandardMaterial({ color: '#222428', metalness: 0.65, roughness: 0.42 });
+    const glassMat = new THREE.MeshBasicMaterial({ color: '#fff3d6' });
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: '#ffe8b3',
+      transparent: true,
+      opacity: 0.085,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+
+    const addLoftWindow = (x, z, rotY, addBeam) => {
+      const wg = new THREE.Group();
+      wg.position.set(x, 2.35, z);
+      wg.rotation.y = rotY;
+
+      const pane = new THREE.Mesh(new THREE.PlaneGeometry(2.10, 2.40), glassMat);
+      wg.add(pane);
+
+      // 黑色工業風鐵藝窗格（3×3 格線）
+      for (const vx of [-1.05, -0.35, 0.35, 1.05]) {
+        const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.06, 2.46, 0.06), frameMat);
+        mullion.position.set(vx, 0, 0.03);
+        wg.add(mullion);
+      }
+      for (const hy of [-1.20, -0.40, 0.40, 1.20]) {
+        const transom = new THREE.Mesh(new THREE.BoxGeometry(2.16, 0.06, 0.06), frameMat);
+        transom.position.set(0, hy, 0.03);
+        wg.add(transom);
+      }
+      if (addBeam) {
+        const shaft = new THREE.Mesh(new THREE.PlaneGeometry(2.05, 5.2), beamMat);
+        shaft.position.set(0, -1.0, 2.1);
+        shaft.rotation.x = -0.62;
+        wg.add(shaft);
+      }
+      g.add(wg);
+    };
+
+    // 左右牆各兩扇大型陽光工業風落地窗
+    addLoftWindow(-6.88, -3.15, Math.PI / 2, true);
+    addLoftWindow(-6.88,  3.15, Math.PI / 2, true);
+    addLoftWindow( 6.88, -3.20, -Math.PI / 2, false);
+    addLoftWindow( 6.88,  3.20, -Math.PI / 2, false);
+
+    // 紐約午後暖金斜射陽光主光源
+    const sun = new THREE.DirectionalLight('#ffe4ad', 1.45);
+    sun.position.set(-6.5, 4.2, -1.8);
+    g.add(sun);
+
+    this.loftGroup = g;
+    this.roomGroup.add(g);
+  }
+
+  /**
+   * 🏛 即時無縫切換三套 3A 球館主題氛圍（whiskey / crucible / loft）
+   */
+  setVenueTheme(themeId = 'whiskey') {
+    const key = VENUE_THEMES[themeId] ? themeId : 'whiskey';
+    this.venueTheme = key;
+    const cfg = VENUE_THEMES[key];
+
+    this.scene.background.set(cfg.bg);
+    if (this.scene.fog) {
+      this.scene.fog.color.set(cfg.fog);
+      this.scene.fog.density = cfg.fogDensity;
+    }
+    this.renderer.toneMappingExposure = cfg.exposure;
+
+    if (this.roomLights) {
+      this.roomLights.hemi.color.set(cfg.hemiSky);
+      this.roomLights.hemi.groundColor.set(cfg.hemiGround);
+      this.roomLights.hemi.intensity = cfg.hemiInt;
+      this.roomLights.hallGlow.color.set(cfg.hallColor);
+      this.roomLights.hallGlow.intensity = cfg.hallInt;
+      this.roomLights.charRimWarm.color.set(cfg.rimWarmColor);
+      this.roomLights.charRimWarm.intensity = cfg.rimWarmInt;
+      this.roomLights.charRimCool.color.set(cfg.rimCoolColor);
+      this.roomLights.charRimCool.intensity = cfg.rimCoolInt;
+      for (const wl of this.roomLights.wallLights) {
+        wl.intensity = cfg.wallLightInt;
+      }
+    }
+    if (this.lampLights) {
+      for (const sp of this.lampLights) {
+        sp.color.set(cfg.lampColor);
+        sp.intensity = cfg.lampInt;
+      }
+    }
+    if (this.wallUpperMat) this.wallUpperMat.color.set(cfg.wallUpper);
+    if (this.floorMat) this.floorMat.color.set(cfg.floorTint);
+    if (this.wainscotMats) {
+      for (const wm of this.wainscotMats) wm.color.set(cfg.wainscotTint);
+    }
+    if (this.ceilingPlaneMat) this.ceilingPlaneMat.color.set(cfg.ceilColor);
+    if (this.ambientMotes?.material) {
+      this.ambientMotes.material.color.set(cfg.moteColor);
+      this.ambientMotes.material.opacity = cfg.moteOpacity;
+    }
+
+    if (this.whiskeyBarGroup) this.whiskeyBarGroup.visible = (key !== 'crucible');
+    if (this.fireplaceGroup) this.fireplaceGroup.visible = (key === 'whiskey');
+    if (this.crucibleGroup) this.crucibleGroup.visible = (key === 'crucible');
+    if (this.loftGroup) this.loftGroup.visible = (key === 'loft');
   }
 
   /**
@@ -559,9 +958,11 @@ export class BilliardsScene3D {
    */
   buildCofferedCeiling(moldingMat) {
     const cg = new THREE.Group();
+    const ceilPlaneMat = new THREE.MeshStandardMaterial({ color: '#140e0c', roughness: 0.92 });
+    this.ceilingPlaneMat = ceilPlaneMat;
     const ceilPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(15.6, 12.2),
-      new THREE.MeshStandardMaterial({ color: '#140e0c', roughness: 0.92 })
+      ceilPlaneMat
     );
     ceilPlane.rotation.x = Math.PI / 2;
     ceilPlane.position.y = 3.92;
@@ -691,6 +1092,7 @@ export class BilliardsScene3D {
       g.add(stool);
     }
 
+    this.whiskeyBarGroup = g;
     this.roomGroup.add(g);
   }
 
@@ -3161,6 +3563,108 @@ export class BilliardsScene3D {
   }
 
   /**
+   * 🔬 3D 賽事鷹眼軌跡覆層（純手動按鈕開關，絕不自動彈出！展示上一桿母球走位弧線、第一顆目標球軌跡、撞擊點與吃庫反彈標記）
+   */
+  buildHawkEyeGroup() {
+    this.hawkEyeGroup = new THREE.Group();
+    this.hawkEyeGroup.visible = false;
+    this.hawkEyeVisible = false;
+    this.hawkEyeData = null;
+    this.overlayGroup.add(this.hawkEyeGroup);
+  }
+
+  clearHawkEyeMeshes() {
+    if (!this.hawkEyeGroup) return;
+    while (this.hawkEyeGroup.children.length > 0) {
+      const child = this.hawkEyeGroup.children.pop();
+      if (child.geometry) child.geometry.dispose();
+      if (child.material) child.material.dispose();
+    }
+  }
+
+  setHawkEyeData(data) {
+    this.hawkEyeData = data || null;
+    this.clearHawkEyeMeshes();
+    if (!data || !Array.isArray(data.cuePath) || data.cuePath.length < 2) {
+      this.hawkEyeGroup.visible = false;
+      return;
+    }
+
+    const baseY = TABLE_SURFACE_Y + 0.022;
+    const addPathRibbon = (pts, colorHex, yOff = 0, radius = 0.0052) => {
+      if (!pts || pts.length < 2) return;
+      const vecs = [];
+      for (const p of pts) {
+        const v = new THREE.Vector3(p.x, baseY + yOff, p.z);
+        if (vecs.length === 0 || vecs[vecs.length - 1].distanceToSquared(v) > 1e-6) {
+          vecs.push(v);
+        }
+      }
+      if (vecs.length < 2) return;
+      const curve = new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.12);
+      const segs = Math.max(8, Math.min(180, vecs.length * 2));
+      const tube = new THREE.Mesh(
+        new THREE.TubeGeometry(curve, segs, radius, 8, false),
+        new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.90 })
+      );
+      this.hawkEyeGroup.add(tube);
+
+      // 起點與終點發光環
+      const endV = vecs[vecs.length - 1];
+      const endRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.015, 0.024, 24),
+        new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.92, side: THREE.DoubleSide })
+      );
+      endRing.rotation.x = -Math.PI / 2;
+      endRing.position.set(endV.x, TABLE_SURFACE_Y + 0.008, endV.z);
+      this.hawkEyeGroup.add(endRing);
+    };
+
+    // 母球走位軌跡（亮水藍）
+    addPathRibbon(data.cuePath, '#38bdf8', 0.004, 0.0052);
+
+    // 第一顆撞擊目標球軌跡（賽事暖金）
+    if (Array.isArray(data.objPath) && data.objPath.length >= 2) {
+      addPathRibbon(data.objPath, '#fbbf24', 0.008, 0.0052);
+    }
+
+    // 第一撞擊點雙層純白光環
+    if (data.contactPoint) {
+      const cp = new THREE.Mesh(
+        new THREE.RingGeometry(0.018, 0.032, 28),
+        new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.95, side: THREE.DoubleSide })
+      );
+      cp.rotation.x = -Math.PI / 2;
+      cp.position.set(data.contactPoint.x, TABLE_SURFACE_Y + 0.012, data.contactPoint.z);
+      this.hawkEyeGroup.add(cp);
+    }
+
+    // 吃庫反彈鑽石節點（翠綠／琥珀標記）
+    if (Array.isArray(data.cushions)) {
+      for (const c of data.cushions) {
+        const mark = new THREE.Mesh(
+          new THREE.CircleGeometry(0.018, 4),
+          new THREE.MeshBasicMaterial({ color: c.isCue ? '#34d399' : '#f59e0b', transparent: true, opacity: 0.92, side: THREE.DoubleSide })
+        );
+        mark.rotation.x = -Math.PI / 2;
+        mark.position.set(c.x, TABLE_SURFACE_Y + 0.013, c.z);
+        this.hawkEyeGroup.add(mark);
+      }
+    }
+
+    this.hawkEyeGroup.visible = Boolean(this.hawkEyeVisible);
+  }
+
+  setHawkEyeVisible(visible) {
+    this.hawkEyeVisible = Boolean(visible);
+    if (this.hawkEyeGroup) {
+      this.hawkEyeGroup.visible = Boolean(
+        this.hawkEyeVisible && this.hawkEyeData && this.hawkEyeData.cuePath?.length >= 2
+      );
+    }
+  }
+
+  /**
    * 清空懸掛於中式黑八／司諾克白棉編織網兜內的靜置進球
    */
   clearPocketNetBalls() {
@@ -4240,6 +4744,21 @@ export class BilliardsScene3D {
       }
     }
 
+    // 5.5 動態壁爐暖火搖曳動畫（僅在暗黑威士忌俱樂部開啟，呈現溫潤真實的爐火光影！）
+    if (this.fireplaceGroup?.visible && this.fireplaceFlames) {
+      const ft = performance.now() * 0.0085;
+      for (const fl of this.fireplaceFlames) {
+        const ph = fl.userData.phase;
+        const sY = 0.84 + Math.sin(ft * 1.4 + ph) * 0.18 + Math.sin(ft * 3.1 + ph * 2.1) * 0.10;
+        const sXZ = 0.90 + Math.cos(ft * 1.9 + ph) * 0.11;
+        fl.scale.set(sXZ, sY, sXZ);
+        fl.position.x = fl.userData.baseX + Math.sin(ft * 2.2 + ph) * 0.016;
+      }
+      if (this.fireplaceLight) {
+        this.fireplaceLight.intensity = 2.15 + Math.sin(ft * 1.7) * 0.34 + Math.sin(ft * 4.3) * 0.16;
+      }
+    }
+
     // 6. 先更新嘲諷特寫計時器與相機位置，再更新全場 3D 人像
     if (this.tauntPreview.active) {
       this.tauntPreview.timer -= clampedDt;
@@ -4257,6 +4776,7 @@ export class BilliardsScene3D {
         cueBall,
         balls: this.latestBalls,
         cueAnchor,
+        hoverPlacePos: this.hoverPlacePos,
         cameraPos: this.camera.position,
         tauntPreviewId: this.tauntPreview.active ? this.tauntPreview.memberId : null
       });

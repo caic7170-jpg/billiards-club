@@ -12,7 +12,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
-import { GAME_MODES, AVATAR_PALETTE, clampAvatarPosition } from '/shared/constants.js';
+import { GAME_MODES, CUE_SKINS, AVATAR_PALETTE, clampAvatarPosition } from '/shared/constants.js';
 
 const TABLE_SURFACE_Y = 0.80;
 const TEMP_V1 = new THREE.Vector3();
@@ -295,6 +295,46 @@ export class AvatarManager3D {
     restGroup.visible = false;
     worldAuxGroup.add(restGroup);
 
+    // 🧍‍♂️ 觀戰拄桿專屬個人球桿（沒輪到打球站在場邊觀戰時，單手帥氣拄著自己的球桿靠身側，零空手傻站！）
+    let idleCueGroup = null;
+    if (!isAudience) {
+      const skin = CUE_SKINS[member.cueSkin] || CUE_SKINS.classic;
+      idleCueGroup = new THREE.Group();
+      const butt = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.0125, 0.0155, 0.72, 14),
+        new THREE.MeshStandardMaterial({ color: skin.buttColor, roughness: 0.28, metalness: skin.metalness || 0.14 })
+      );
+      butt.position.y = 0.36;
+      const wrap = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.0138, 0.0148, 0.32, 14),
+        new THREE.MeshStandardMaterial({ color: skin.wrapColor, roughness: 0.70 })
+      );
+      wrap.position.y = 0.28;
+      const ring = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.0128, 0.0128, 0.018, 14),
+        new THREE.MeshStandardMaterial({ color: skin.inlayColor, metalness: 0.85, roughness: 0.2 })
+      );
+      ring.position.y = 0.72;
+      const shaft = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.0065, 0.0124, 0.72, 14),
+        new THREE.MeshStandardMaterial({ color: skin.shaftColor, roughness: 0.24 })
+      );
+      shaft.position.y = 1.08;
+      const ferrule = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.0064, 0.0066, 0.022, 12),
+        new THREE.MeshStandardMaterial({ color: skin.ferruleColor, roughness: 0.25 })
+      );
+      ferrule.position.y = 1.45;
+      const tip = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.0063, 0.0064, 0.010, 12),
+        new THREE.MeshStandardMaterial({ color: '#2471c4', roughness: 0.85 })
+      );
+      tip.position.y = 1.465;
+      idleCueGroup.add(butt, wrap, ring, shaft, ferrule, tip);
+      idleCueGroup.visible = false;
+      worldAuxGroup.add(idleCueGroup);
+    }
+
     // 浮動名牌與嘲諷漫畫氣泡（場邊 VIP 觀眾不顯示名牌）
     let nameplate = null;
     let tauntBubble = null;
@@ -329,6 +369,7 @@ export class AvatarManager3D {
       fingerBonesL,
       fingerBonesR,
       restGroup,
+      idleCueGroup,
       chalkRubCube,
       chalkCueMesh,
       chalkRubTimer: 0,
@@ -603,7 +644,7 @@ export class AvatarManager3D {
       let entry = this.avatars.get(m.id);
       const charId = resolveCharacterId(m);
       const hasModel = Boolean(this.templates[charId]);
-      const wantStyleKey = `${charId}::${m.colorIndex ?? 0}::${m.hatStyle || 'none'}::${m.glasses || 'off'}::${hasModel}`;
+      const wantStyleKey = `${charId}::${m.colorIndex ?? 0}::${m.hatStyle || 'none'}::${m.glasses || 'off'}::${m.cueSkin || 'classic'}::${hasModel}`;
       if (entry && (forceRebuild || entry.styleKey !== wantStyleKey)) {
         const savedPose = {
           x: entry.currentX, z: entry.currentZ, yaw: entry.currentYaw,
@@ -906,9 +947,55 @@ export class AvatarManager3D {
       if (fingerPose === 'grip') {
         if (name.includes('Thumb')) fb.rotateZ(curlSign * 0.42);
         else fb.rotateZ(curlSign * 0.88);
+      } else if (fingerPose === 'fist') {
+        if (name.includes('Thumb')) {
+          fb.rotateZ(curlSign * 0.56);
+          fb.rotateX(0.42);
+        } else {
+          fb.rotateZ(curlSign * 1.46);
+        }
+      } else if (fingerPose === 'middle_finger') {
+        // 🖕 30 骨極致精雕比中指：中指筆直擎天、食指／無名指／小指緊握成拳、大拇指服貼收壓於食指外側！
+        if (name.includes('Middle')) {
+          if (name.endsWith('1')) fb.rotateZ(curlSign * -0.06);
+        } else if (name.includes('Thumb')) {
+          fb.rotateZ(curlSign * 0.68);
+          fb.rotateX(0.46);
+        } else {
+          fb.rotateZ(curlSign * 1.56);
+        }
+      } else if (fingerPose === 'point') {
+        // 👆 單指筆直指人宣戰
+        if (name.includes('Index')) {
+          if (name.endsWith('1')) fb.rotateZ(curlSign * -0.05);
+        } else if (name.includes('Thumb')) {
+          fb.rotateZ(curlSign * 0.65);
+        } else {
+          fb.rotateZ(curlSign * 1.45);
+        }
+      } else if (fingerPose === 'knife_hand') {
+        // 🔪 食指＋中指併攏筆直（割喉宣戰手刀！）
+        if (name.includes('Index') || name.includes('Middle')) {
+          fb.rotateZ(0);
+        } else if (name.includes('Thumb')) {
+          fb.rotateZ(curlSign * 0.58);
+        } else {
+          fb.rotateZ(curlSign * 1.42);
+        }
+      } else if (fingerPose === 'open_palm') {
+        // ✋ 五指張開微展（兩手一攤／飛吻）
+        if (name.includes('Thumb')) fb.rotateZ(curlSign * -0.10);
+        else fb.rotateZ(curlSign * -0.06);
       } else if (fingerPose === 'open_bridge') {
-        if (name.includes('Thumb')) fb.rotateZ(curlSign * 0.20);
-        else fb.rotateZ(curlSign * 0.14);
+        // 立體五指 Open Bridge：拇指內收貼緊食指指根成 V 槽，四指自然拱起指尖貼桌布！
+        if (name.includes('Thumb')) {
+          fb.rotateZ(curlSign * 0.34);
+          fb.rotateY(curlSign * -0.25);
+        } else if (name.endsWith('1')) {
+          fb.rotateZ(curlSign * -0.18);
+        } else {
+          fb.rotateZ(curlSign * 0.38);
+        }
       } else {
         // 站立／走動：五指微微自然向內曲放，徹底告別僵硬張掌！
         if (name.includes('Thumb')) fb.rotateZ(curlSign * 0.12);
@@ -944,7 +1031,8 @@ export class AvatarManager3D {
   triggerShooterFollowThrough(shooterId, cueAnchor) {
     const entry = this.avatars.get(shooterId);
     if (!entry || !cueAnchor) return;
-    entry.followThroughTimer = 0.45;
+    // 職業選手最帥「出桿延伸＋定桿不抬頭」停頓 0.55 秒，再從容站起看球！
+    entry.followThroughTimer = 0.55;
     entry.lastStrikeTip.copy(cueAnchor.tipPos);
     entry.lastStrikeDir.copy(cueAnchor.dir);
   }
@@ -1030,13 +1118,16 @@ export class AvatarManager3D {
       entry.root.visible = !hide;
       entry.worldAuxGroup.visible = !hide;
 
+      if (entry.nameplate) {
+        entry.nameplate.visible = !hide && !isTaunting;
+      }
       if (entry.tauntBubble) {
         entry.tauntBubble.visible = !hide && isTaunting;
         if (isTaunting) {
           const popScale = Math.min(1, tauntU * 7.5);
           const bounce = popScale < 1 ? (0.4 + Math.sin(popScale * Math.PI * 0.65) * 0.68) : 1;
           entry.tauntBubble.scale.set(0.84 * bounce, 0.26 * bounce, 1);
-          entry.tauntBubble.position.y = 2.02 + Math.sin(tauntU * Math.PI * 4) * 0.025;
+          entry.tauntBubble.position.y = 2.04 + Math.sin(tauntU * Math.PI * 4) * 0.025;
           entry.tauntBubble.material.opacity = Math.min(1, (1 - tauntU) * 5.0);
         }
       }
@@ -1122,7 +1213,7 @@ export class AvatarManager3D {
       entry.currentZ = finalSafe.z;
 
       const targetStance = effectiveShooting ? 1 : 0;
-      const blendRate = effectiveShooting ? (dt / 0.42) : (dt / 0.36);
+      const blendRate = effectiveShooting ? (dt / 0.42) : (dt / 0.48); // 出桿定格後從容 0.48 秒起身看球！
       if (entry.stanceBlend < targetStance) entry.stanceBlend = Math.min(1, entry.stanceBlend + blendRate);
       else if (entry.stanceBlend > targetStance) entry.stanceBlend = Math.max(0, entry.stanceBlend - blendRate);
       entry.wasShooting = effectiveShooting;
@@ -1130,6 +1221,13 @@ export class AvatarManager3D {
 
       const moveSpeed = didTeleportSnap ? 0 : Math.hypot(entry.currentX - prevX, entry.currentZ - prevZ) / Math.max(dt, 0.001);
       const isActivelyWalking = !didTeleportSnap && !effectiveShooting && (moveSpeed > 0.14 || isRemoteHumanWalking);
+
+      // 動態感測球桿仰角（高仰角跳球／大弧線扎桿時，身體自然挺起、右肘高舉過肩往下戳擊！）
+      const activeCueDir = isFollowingThrough ? entry.lastStrikeDir : cueAnchor?.dir;
+      const elev01 = (effectiveShooting && activeCueDir)
+        ? Math.max(0, Math.min(1, (-activeCueDir.y - 0.12) / 0.52))
+        : 0;
+      const isPlacingNow = entry.id === shooterId && phase === 'placing' && !isTaunting && !isChalking;
 
       if (!didTeleportSnap) {
         entry.currentYaw = lerpAngle(entry.currentYaw, goalYaw, Math.min(1, dt * 11));
@@ -1141,10 +1239,11 @@ export class AvatarManager3D {
       else entry.walkCycle += dt * 1.4;
 
       const walkBob = isActivelyWalking ? Math.abs(Math.sin(entry.walkCycle)) * 0.022 : 0;
-      const stanceDrop = -0.11 * sb;
+      // 職業狙擊重心深度壓低（平桿 -17.5cm 讓下巴近貼球桿；高仰角跳球隨仰角平滑起身至 -4cm！）
+      const stanceDrop = -(0.175 * (1 - elev01 * 0.76)) * sb;
       entry.root.position.set(entry.currentX, walkBob + stanceDrop, entry.currentZ);
       entry.root.rotation.y = -entry.currentYaw;
-      if (entry.nameplate) entry.nameplate.position.y = 2.04 - 0.36 * sb;
+      if (entry.nameplate) entry.nameplate.position.y = 2.04 - 0.42 * sb * (1 - elev01 * 0.5);
 
       if (hide || !entry.hasGLB) continue;
 
@@ -1164,18 +1263,41 @@ export class AvatarManager3D {
       const idleBreath = Math.sin(now * 0.0022 + entry.walkCycle * 0.1) * 0.012;
       const crouchRatio = Math.max(0, Math.min(1, (1.56 - entry.currentEyeY) / 0.44));
 
-      // 1) 髖部微外開 ＋ 脊椎三節平滑俯身＋職業側身扭轉（球桿 100% 零穿衣！）
-      let leanAngle = effectiveShooting ? (1.14 * sb) : (crouchRatio * 0.45);
-      let twistAngle = -0.52 * sb;
-      let hipOpenAngle = -0.26 * sb;
-      let headPitchAdj = 0.98 * sb;
-      let headYawAdj = 0.72 * sb;
+      // 1) 職業冠軍級俯身＋髖部外開 40°（平桿深俯 71° 下巴近貼球桿、高仰角跳球自然挺起、擺自由球前傾放球！）
+      let leanAngle = effectiveShooting
+        ? ((1.24 - elev01 * 0.68) * sb)
+        : (isPlacingNow ? 0.42 : (crouchRatio * 0.45));
+      let twistAngle = -(0.50 - elev01 * 0.14) * sb;
+      let hipOpenAngle = -(0.32 - elev01 * 0.10) * sb;
+      let headPitchAdj = (1.10 - elev01 * 0.72) * sb;
+      let headYawAdj = (0.78 - elev01 * 0.22) * sb;
 
       if (isTaunting) {
         hipOpenAngle = 0;
         if (tauntId === 'beckon') { leanAngle = -0.14 * tauntEnv; twistAngle = 0.22 * tauntEnv; }
         else if (tauntId === 'hattip') { leanAngle = 0.18 * tauntEnv; twistAngle = -0.18 * tauntEnv; }
         else if (tauntId === 'yawn' && tauntU >= 0.5) { leanAngle = -0.12 * Math.sin(((tauntU - 0.5) / 0.5) * Math.PI); }
+        else if (tauntId === 'bird') {
+          // 🖕 身體微後仰挑釁＋微微側頭盯住對手！
+          leanAngle = -0.13 * tauntEnv;
+          twistAngle = -0.16 * tauntEnv;
+          headYawAdj = 0.18 * tauntEnv;
+          headPitchAdj = 0.10 * tauntEnv;
+        } else if (tauntId === 'throat') {
+          leanAngle = 0.08 * tauntEnv;
+          headPitchAdj = -0.08 * tauntEnv;
+        } else if (tauntId === 'cry') {
+          leanAngle = 0.14 * tauntEnv;
+          headYawAdj = Math.sin(tauntU * Math.PI * 6) * 0.26 * tauntEnv;
+        } else if (tauntId === 'shrug') {
+          leanAngle = -0.06 * tauntEnv;
+          headYawAdj = 0.22 * tauntEnv;
+        } else if (tauntId === 'kiss') {
+          leanAngle = (tauntU < 0.42 ? -0.06 : 0.14) * tauntEnv;
+        } else if (tauntId === 'flex') {
+          leanAngle = -0.16 * tauntEnv;
+          headPitchAdj = 0.12 * tauntEnv;
+        }
       } else if (phase === 'simulating' && !isChalking && !effectiveShooting && ctx.balls?.length) {
         let focusBall = cueBall && !cueBall.pocketed ? cueBall : null;
         let maxSpd = 0.05;
@@ -1202,7 +1324,7 @@ export class AvatarManager3D {
       this.applyWorldAxisRotation(b.Spine2, rightAxis, -totalLean * 0.30);
       this.applyWorldAxisRotation(b.Spine2, upAxis, twistAngle * 0.32);
 
-      // 2) 頸部與頭部抬頭回轉，專注眼神鎖死球路！
+      // 2) 頸部與頭部抬頭回轉，下巴對準球桿軸線、專注眼神鎖死母球！
       this.applyWorldAxisRotation(b.Neck, upAxis, headYawAdj * 0.42);
       this.applyWorldAxisRotation(b.Neck, rightAxis, headPitchAdj * 0.45);
       this.applyWorldAxisRotation(b.Head, upAxis, headYawAdj * 0.58);
@@ -1210,18 +1332,18 @@ export class AvatarManager3D {
 
       entry.root.updateMatrixWorld(true);
 
-      // 3) 雙腿 2-Bone IK（40° 弓箭步 / 走路步態 / 筆直站立！）
+      // 3) 雙腿 2-Bone IK（紮實職業弓箭步：前左腳微曲承重、後右腳直撐穩如磐石！）
       const kneePole = new THREE.Vector3(fwdX, 0.14, fwdZ);
       if (sb > 0.04 && !isActivelyWalking) {
         const lFoot = new THREE.Vector3(
-          entry.currentX + fwdX * (0.20 * sb) - rightX * (0.105 + 0.09 * sb),
-          0.08,
-          entry.currentZ + fwdZ * (0.20 * sb) - rightZ * (0.105 + 0.09 * sb)
+          entry.currentX + fwdX * (0.25 * sb) - rightX * (0.11 + 0.11 * sb),
+          0.075,
+          entry.currentZ + fwdZ * (0.25 * sb) - rightZ * (0.11 + 0.11 * sb)
         );
         const rFoot = new THREE.Vector3(
-          entry.currentX - fwdX * (0.24 * sb) + rightX * (0.105 + 0.10 * sb),
-          0.08,
-          entry.currentZ - fwdZ * (0.24 * sb) + rightZ * (0.105 + 0.10 * sb)
+          entry.currentX - fwdX * (0.28 * sb) + rightX * (0.11 + 0.13 * sb),
+          0.075,
+          entry.currentZ - fwdZ * (0.28 * sb) + rightZ * (0.11 + 0.13 * sb)
         );
         this.solveLegIK(entry, 'L', lFoot, kneePole);
         this.solveLegIK(entry, 'R', rFoot, kneePole);
@@ -1233,29 +1355,45 @@ export class AvatarManager3D {
         this.solveLegIK(entry, 'R', new THREE.Vector3(entry.currentX - fwdX * stride + rightX * 0.10, 0.08 + rLift, entry.currentZ - fwdZ * stride + rightZ * 0.10), kneePole);
       }
 
-      // 4) 雙臂 2-Bone IK（40° 擊球＋五指 Open Bridge＋內扣握桿 / 嘲諷 / 擦巧克 / 自然垂手）
+      // 4) 雙臂 2-Bone IK（四段職業節奏架桿 / 自由球擺球 / 嘲諷 / 擦巧克 / 觀戰帥氣拄球桿！）
       const lShoulderPos = new THREE.Vector3();
       const rShoulderPos = new THREE.Vector3();
       b.LeftArm?.getWorldPosition(lShoulderPos);
       b.RightArm?.getWorldPosition(rShoulderPos);
+      if (entry.idleCueGroup) entry.idleCueGroup.visible = false;
 
       if (effectiveShooting && (cueAnchor || isFollowingThrough)) {
         const tipPos = isFollowingThrough ? entry.lastStrikeTip : cueAnchor.tipPos;
         const cueDir = isFollowingThrough ? entry.lastStrikeDir : cueAnchor.dir;
-        const pullAmount = isFollowingThrough
-          ? -0.17
-          : (cueAnchor.isStriking
-            ? cueAnchor.pull
-            : (cueAnchor.power > 0.01
-              ? cueAnchor.pull
-              : 0.02 + (Math.sin(now * 0.0044 + entry.featherPhase) * 0.5 + 0.5) * 0.045));
+
+        // 四段職業出桿節奏：試桿預備（3 下試桿＋1 次短停頓瞄準）→ 比例拉弓蓄力 → 爆發延伸送桿定格 0.55 秒！
+        let pullAmount;
+        if (isFollowingThrough) {
+          const ftProg = 1 - (entry.followThroughTimer / 0.55);
+          const punch = Math.min(1, ftProg / 0.16); // 前 90ms 爆發穿透，接著穩穩定格！
+          pullAmount = -0.18 * punch;
+        } else if (cueAnchor.isStriking) {
+          pullAmount = cueAnchor.pull;
+        } else if (cueAnchor.power > 0.01) {
+          pullAmount = cueAnchor.pull;
+        } else {
+          // 真實選手試桿節奏：週期 3.2 秒（前 2.2 秒輕柔來回試桿 2-3 次，後 1.0 秒於母球前短暫屏氣停頓！）
+          const cyc = ((now * 0.001 + entry.featherPhase) % 3.2) / 3.2;
+          if (cyc < 0.68) {
+            const wave = Math.sin((cyc / 0.68) * Math.PI * 5);
+            const env = Math.sin((cyc / 0.68) * Math.PI);
+            pullAmount = 0.024 + (wave * 0.5 + 0.5) * 0.058 * env;
+          } else {
+            pullAmount = 0.018; // 屏氣停頓鎖定擊球點！
+          }
+        }
 
         const rAlong = new THREE.Vector3().subVectors(tipPos, rShoulderPos).dot(cueDir);
         const lAlong = new THREE.Vector3().subVectors(tipPos, lShoulderPos).dot(cueDir);
         const modeTable = (GAME_MODES[modeId] || GAME_MODES.nineball).table;
         const halfL = modeTable.length / 2;
         const halfW = modeTable.width / 2;
-        const isHighElev = -cueDir.y > 0.26;
+        const isHighElev = elev01 > 0.25;
         const useRest = lAlong > 1.08 && !isHighElev;
         let bridgeTarget;
         let lPose = 'open_bridge';
@@ -1275,18 +1413,19 @@ export class AvatarManager3D {
         } else {
           if (entry.restGroup) entry.restGroup.visible = false;
           const bridgeBack = isHighElev
-            ? Math.max(0.20, Math.min(0.46, lAlong - 0.34))
-            : Math.max(0.24, Math.min(0.60, lAlong - 0.36));
+            ? Math.max(0.18, Math.min(0.44, lAlong - 0.30))
+            : Math.max(0.24, Math.min(0.58, lAlong - 0.34));
           bridgeTarget = new THREE.Vector3().copy(tipPos).addScaledVector(cueDir, -bridgeBack);
           const nearRail = Math.abs(bridgeTarget.x) > halfL - 0.055 || Math.abs(bridgeTarget.z) > halfW - 0.055;
-          // 腕關節維持在桌布上方 5.6cm 搭配手腕微仰，讓五指 Open Bridge 乾淨浮貼在紅絨桌布上絕不陷桌！
-          bridgeTarget.y = Math.max(nearRail ? (TABLE_SURFACE_Y + 0.072) : (TABLE_SURFACE_Y + 0.056), bridgeTarget.y + 0.020);
+          // 腕關節維持在桌布上方 5.8cm 搭配手腕微仰與拱指，展現立體 Open Bridge 手架！
+          bridgeTarget.y = Math.max(nearRail ? (TABLE_SURFACE_Y + 0.072) : (TABLE_SURFACE_Y + 0.058), bridgeTarget.y + 0.022);
         }
 
-        const baseGrip = Math.max(0.96, Math.min(isHighElev ? 1.12 : 1.24, rAlong + 0.14));
-        const gripBack = Math.max(0.84, Math.min(isHighElev ? 1.24 : 1.38, baseGrip + pullAmount));
+        // 右手握點精準落在右肩正下方（90° 垂直小臂鐘擺核心！），隨拉桿與送桿前後鐘擺！
+        const baseGrip = Math.max(0.92, Math.min(isHighElev ? 1.08 : 1.24, rAlong + 0.04));
+        const gripBack = Math.max(0.76, Math.min(isHighElev ? 1.20 : 1.40, baseGrip + pullAmount));
         const gripTarget = new THREE.Vector3().copy(tipPos).addScaledVector(cueDir, -gripBack);
-        gripTarget.y = Math.max(TABLE_SURFACE_Y + 0.068, Math.min(rShoulderPos.y + 0.45, gripTarget.y + 0.026));
+        gripTarget.y = Math.max(TABLE_SURFACE_Y + 0.068, Math.min(rShoulderPos.y + 0.42, gripTarget.y + 0.028));
 
         if (sb < 0.999) {
           const standL = new THREE.Vector3(lShoulderPos.x + fwdX * 0.04 - rightX * 0.05, lShoulderPos.y - 0.50, lShoulderPos.z + fwdZ * 0.04 - rightZ * 0.05);
@@ -1295,15 +1434,153 @@ export class AvatarManager3D {
           gripTarget.lerpVectors(standR, gripTarget, sb);
         }
 
-        const leftPole = new THREE.Vector3(-fwdX * 0.10 - rightX * 0.88, 0.55, -fwdZ * 0.10 - rightZ * 0.88);
-        const rightPole = new THREE.Vector3(-cueDir.x * 0.22 + rightX * 0.14, 1.0, -cueDir.z * 0.22 + rightZ * 0.14);
+        // 左肘自然微彎外展（不死直僵硬）；右肘高提指向正上方形成招牌 90° 倒 L 鐘擺小臂！
+        const leftPole = new THREE.Vector3(-fwdX * 0.18 - rightX * 0.92, 0.36 + elev01 * 0.35, -fwdZ * 0.18 - rightZ * 0.92);
+        const rightPole = new THREE.Vector3(-cueDir.x * 0.12 + rightX * (0.08 + elev01 * 0.22), 1.0, -cueDir.z * 0.12 + rightZ * (0.08 + elev01 * 0.22));
 
-        this.solveArmIK(entry, 'L', bridgeTarget, leftPole, sb > 0.6 ? lPose : 'neutral', 0.48 * sb, rightAxis, 0.46 * sb);
+        const isOpenBridge = lPose === 'open_bridge';
+        this.solveArmIK(entry, 'L', bridgeTarget, leftPole, sb > 0.6 ? lPose : 'neutral', (isOpenBridge ? 0.48 : 0.12) * sb, isOpenBridge ? rightAxis : null, isOpenBridge ? (0.52 * sb) : 0);
         this.solveArmIK(entry, 'R', gripTarget, rightPole, sb > 0.6 ? 'grip' : 'neutral', 0);
+      } else if (isPlacingNow && ctx.hoverPlacePos) {
+        // 自由球擺球真人放球姿態：微傾身伸出右手將白球放上檯面！
+        if (entry.restGroup) entry.restGroup.visible = false;
+        const hp = ctx.hoverPlacePos;
+        const placeR = new THREE.Vector3(hp.x, TABLE_SURFACE_Y + 0.08, hp.z);
+        const lHand = new THREE.Vector3(lShoulderPos.x + fwdX * 0.06 - rightX * 0.10, lShoulderPos.y - 0.44, lShoulderPos.z + fwdZ * 0.06 - rightZ * 0.10);
+        this.solveArmIK(entry, 'L', lHand, new THREE.Vector3(-fwdX * 0.7 - rightX * 0.5, -0.2, -fwdZ * 0.7 - rightZ * 0.5), 'neutral', -0.7);
+        this.solveArmIK(entry, 'R', placeR, new THREE.Vector3(rightX * 0.6, 0.5, rightZ * 0.6), 'neutral', 0.3);
       } else if (isTaunting) {
         if (entry.restGroup) entry.restGroup.visible = false;
         let lHand, rHand, lPole, rPole;
-        if (tauntId === 'beckon') {
+        let lPose = 'neutral', rPose = 'neutral';
+        let lTwist = 0, rTwist = 0;
+        let lWristAxis = null, lWristRad = 0, rWristAxis = null, rWristRad = 0;
+
+        if (tauntId === 'bird') {
+          // 🖕 經典霸氣比中指：左手帥氣插腰、右手朝前外側高舉避開臉部、手背對準對手豎中指上下挑釁！
+          const pump = Math.pow(Math.abs(Math.sin(tauntU * Math.PI * 3.0)), 0.75) * 0.085;
+          const thrust = Math.min(1, tauntU * 4.5) * 0.44;
+          lHand = new THREE.Vector3(
+            lShoulderPos.x - fwdX * 0.04 - rightX * 0.14,
+            lShoulderPos.y - 0.34,
+            lShoulderPos.z - fwdZ * 0.04 - rightZ * 0.14
+          );
+          rHand = new THREE.Vector3(
+            rShoulderPos.x + fwdX * thrust + rightX * 0.14,
+            rShoulderPos.y + 0.03 + pump,
+            rShoulderPos.z + fwdZ * thrust + rightZ * 0.14
+          );
+          lPole = new THREE.Vector3(-rightX * 1.0, 0.12, -rightZ * 1.0);
+          // 右肘朝正下方微外展，前臂筆直朝天、中指直挺挺指向天空超清晰！
+          rPole = new THREE.Vector3(rightX * 0.32 - fwdX * 0.10, -1.0, rightZ * 0.32 - fwdZ * 0.10);
+          lPose = 'fist';
+          rPose = 'middle_finger';
+          lTwist = -0.55;
+          rTwist = 0.68;
+          rWristAxis = rightAxis;
+          rWristRad = 0.14;
+        } else if (tauntId === 'throat') {
+          // 💀 割喉宣戰：前半段兩指手刀橫劃過咽喉 → 後半段猛然伸直食指指向對手！
+          lHand = new THREE.Vector3(lShoulderPos.x - rightX * 0.06, lShoulderPos.y - 0.46, lShoulderPos.z - rightZ * 0.06);
+          lPole = new THREE.Vector3(-fwdX * 0.5 - rightX * 0.7, -0.3, -fwdZ * 0.5 - rightZ * 0.7);
+          lTwist = -0.8;
+          if (tauntU < 0.52) {
+            const su = Math.min(1, tauntU / 0.46);
+            const across = -0.16 + su * 0.34;
+            rHand = new THREE.Vector3(
+              (lShoulderPos.x + rShoulderPos.x) * 0.5 + fwdX * 0.22 + rightX * across,
+              rShoulderPos.y + 0.05,
+              (lShoulderPos.z + rShoulderPos.z) * 0.5 + fwdZ * 0.22 + rightZ * across
+            );
+            rPole = new THREE.Vector3(rightX * 0.95, -0.35, rightZ * 0.95);
+            rPose = 'knife_hand';
+            rTwist = -0.5;
+          } else {
+            const pu = Math.min(1, (tauntU - 0.52) / 0.22);
+            rHand = new THREE.Vector3(
+              rShoulderPos.x + fwdX * (0.24 + pu * 0.30) - rightX * 0.02,
+              rShoulderPos.y + 0.03,
+              rShoulderPos.z + fwdZ * (0.24 + pu * 0.30) - rightZ * 0.02
+            );
+            rPole = new THREE.Vector3(rightX * 0.65, -0.65, rightZ * 0.65);
+            rPose = 'point';
+            rTwist = 0.15;
+          }
+        } else if (tauntId === 'cry') {
+          // 😭 假哭抹淚嘲諷：雙手握拳舉在眼頰前交替轉圈揉眼，嘲諷值破表！
+          const w1 = Math.sin(tauntU * Math.PI * 10);
+          const w2 = Math.cos(tauntU * Math.PI * 10);
+          lHand = new THREE.Vector3(
+            lShoulderPos.x + fwdX * 0.24 + rightX * (0.04 + w2 * 0.025),
+            lShoulderPos.y + 0.18 + w1 * 0.035,
+            lShoulderPos.z + fwdZ * 0.24 + rightZ * (0.04 + w2 * 0.025)
+          );
+          rHand = new THREE.Vector3(
+            rShoulderPos.x + fwdX * 0.24 - rightX * (0.04 + w2 * 0.025),
+            rShoulderPos.y + 0.18 - w1 * 0.035,
+            rShoulderPos.z + fwdZ * 0.24 - rightZ * (0.04 + w2 * 0.025)
+          );
+          lPole = new THREE.Vector3(-rightX * 0.85, -0.65, -rightZ * 0.85);
+          rPole = new THREE.Vector3(rightX * 0.85, -0.65, rightZ * 0.85);
+          lPose = 'fist';
+          rPose = 'fist';
+          lTwist = 0.65;
+          rTwist = -0.65;
+        } else if (tauntId === 'shrug') {
+          // 🤷 兩手一攤無奈傻眼：雙臂外展抬高、雙掌張開朝天！
+          const lift = tauntEnv;
+          this.applyWorldAxisRotation(b.LeftShoulder, fwdAxis, 0.24 * lift);
+          this.applyWorldAxisRotation(b.RightShoulder, fwdAxis, -0.24 * lift);
+          lHand = new THREE.Vector3(
+            lShoulderPos.x + fwdX * (0.22 * lift) - rightX * (0.28 * lift + 0.08),
+            lShoulderPos.y - 0.16 + 0.12 * lift,
+            lShoulderPos.z + fwdZ * (0.22 * lift) - rightZ * (0.28 * lift + 0.08)
+          );
+          rHand = new THREE.Vector3(
+            rShoulderPos.x + fwdX * (0.22 * lift) + rightX * (0.28 * lift + 0.08),
+            rShoulderPos.y - 0.16 + 0.12 * lift,
+            rShoulderPos.z + fwdZ * (0.22 * lift) + rightZ * (0.28 * lift + 0.08)
+          );
+          lPole = new THREE.Vector3(-fwdX * 0.35 - rightX * 0.45, -1.0, -fwdZ * 0.35 - rightZ * 0.45);
+          rPole = new THREE.Vector3(-fwdX * 0.35 + rightX * 0.45, -1.0, -fwdZ * 0.35 + rightZ * 0.45);
+          lPose = 'open_palm';
+          rPose = 'open_palm';
+          lTwist = -1.35;
+          rTwist = 1.35;
+        } else if (tauntId === 'kiss') {
+          // 😘 紳士飛吻挑釁：右手輕貼嘴唇，隨即優雅向前揮掌送出飛吻！
+          lHand = new THREE.Vector3(lShoulderPos.x - rightX * 0.08, lShoulderPos.y - 0.46, lShoulderPos.z - rightZ * 0.08);
+          lPole = new THREE.Vector3(-fwdX * 0.6 - rightX * 0.6, -0.3, -fwdZ * 0.6 - rightZ * 0.6);
+          lTwist = -0.8;
+          const blow = tauntU < 0.42 ? 0 : Math.min(1, (tauntU - 0.42) / 0.32);
+          rHand = new THREE.Vector3(
+            rShoulderPos.x + fwdX * (0.22 + blow * 0.28) - rightX * (0.10 - blow * 0.14),
+            rShoulderPos.y + 0.16 - blow * 0.06,
+            rShoulderPos.z + fwdZ * (0.22 + blow * 0.28) - rightZ * (0.10 - blow * 0.14)
+          );
+          rPole = new THREE.Vector3(rightX * 0.85, -0.45, rightZ * 0.85);
+          rPose = 'open_palm';
+          rTwist = blow > 0.3 ? 1.1 : -0.4;
+        } else if (tauntId === 'flex') {
+          // 💪 經典對稱雙臂二頭肌炫耀：雙肘齊肩微收、雙拳對稱緊握內勾、霸氣十足！
+          const pulse = Math.sin(tauntU * Math.PI * 5) * 0.022;
+          lHand = new THREE.Vector3(
+            lShoulderPos.x + fwdX * 0.10 - rightX * (0.21 - pulse),
+            lShoulderPos.y + 0.19 + pulse,
+            lShoulderPos.z + fwdZ * 0.10 - rightZ * (0.21 - pulse)
+          );
+          rHand = new THREE.Vector3(
+            rShoulderPos.x + fwdX * 0.10 + rightX * (0.21 - pulse),
+            rShoulderPos.y + 0.19 + pulse,
+            rShoulderPos.z + fwdZ * 0.10 + rightZ * (0.21 - pulse)
+          );
+          lPole = new THREE.Vector3(-rightX * 1.0, -0.14, -rightZ * 1.0);
+          rPole = new THREE.Vector3(rightX * 1.0, -0.14, rightZ * 1.0);
+          lPose = 'fist';
+          rPose = 'fist';
+          lTwist = 0.72;
+          rTwist = -0.72;
+        } else if (tauntId === 'beckon') {
           const curl = Math.sin(tauntU * Math.PI * 8);
           lHand = new THREE.Vector3(lShoulderPos.x - rightX * 0.06, lShoulderPos.y - 0.48, lShoulderPos.z - rightZ * 0.06);
           rHand = new THREE.Vector3(rShoulderPos.x + fwdX * (0.34 - curl * 0.10) - rightX * 0.04, rShoulderPos.y + 0.04 + curl * 0.08, rShoulderPos.z + fwdZ * (0.34 - curl * 0.10) - rightZ * 0.04);
@@ -1331,8 +1608,8 @@ export class AvatarManager3D {
           lPole = new THREE.Vector3(-rightX * 0.85, -0.55, -rightZ * 0.85);
           rPole = new THREE.Vector3(rightX * 0.85, -0.35, rightZ * 0.85);
         }
-        this.solveArmIK(entry, 'L', lHand, lPole, 'neutral');
-        this.solveArmIK(entry, 'R', rHand, rPole, 'neutral');
+        this.solveArmIK(entry, 'L', lHand, lPole, lPose, lTwist, lWristAxis, lWristRad);
+        this.solveArmIK(entry, 'R', rHand, rPole, rPose, rTwist, rWristAxis, rWristRad);
       } else if (isChalking) {
         if (entry.restGroup) entry.restGroup.visible = false;
         const rubAng = chalkU * Math.PI * 6;
@@ -1351,6 +1628,13 @@ export class AvatarManager3D {
         b.RightArm?.getWorldPosition(rShoulderPos);
 
         const isWin = phase === 'frame_over' && ctx.winnerId === entry.id;
+        const holdRestingCue = Boolean(
+          entry.idleCueGroup &&
+          !isWin &&
+          !isActivelyWalking &&
+          entry.role === 'player' &&
+          entry.id !== shooterId
+        );
         const armSwing = isActivelyWalking ? Math.sin(entry.walkCycle) * 0.18 : 0;
         const dropY = entry.isFemale ? 0.48 : 0.52;
         const lHand = new THREE.Vector3(
@@ -1358,17 +1642,44 @@ export class AvatarManager3D {
           lShoulderPos.y - dropY + Math.abs(armSwing) * 0.04,
           lShoulderPos.z + fwdZ * (0.04 - armSwing) - rightZ * 0.045
         );
-        const rHand = isWin
-          ? new THREE.Vector3(rShoulderPos.x + fwdX * 0.14 + rightX * 0.08, rShoulderPos.y + 0.24 + Math.sin(now * 0.006) * 0.03, rShoulderPos.z + fwdZ * 0.14 + rightZ * 0.08)
-          : new THREE.Vector3(
-              rShoulderPos.x + fwdX * (0.04 + armSwing) + rightX * 0.045,
-              rShoulderPos.y - dropY + Math.abs(armSwing) * 0.04,
-              rShoulderPos.z + fwdZ * (0.04 + armSwing) + rightZ * 0.045
-            );
+        let rHand;
+        let rPole;
+        let rPose = 'neutral';
+        let rTwist = isWin ? 0 : 0.90;
+
+        if (holdRestingCue) {
+          // 🧍‍♂️ 沒輪到打球的對手／AI 單手帥氣拄著自己的專屬球桿站在場邊觀戰！
+          const gripPos = new THREE.Vector3(
+            entry.currentX + fwdX * 0.20 + rightX * 0.28,
+            entry.isFemale ? 0.92 : 0.98,
+            entry.currentZ + fwdZ * 0.20 + rightZ * 0.28
+          );
+          const floorPos = new THREE.Vector3(
+            entry.currentX + fwdX * 0.28 + rightX * 0.34,
+            0.01,
+            entry.currentZ + fwdZ * 0.28 + rightZ * 0.34
+          );
+          const cueUp = new THREE.Vector3().subVectors(gripPos, floorPos).normalize();
+          entry.idleCueGroup.visible = true;
+          entry.idleCueGroup.position.copy(floorPos);
+          entry.idleCueGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), cueUp);
+          rHand = gripPos;
+          rPole = new THREE.Vector3(-fwdX * 0.45 + rightX * 0.85, -0.35, -fwdZ * 0.45 + rightZ * 0.85);
+          rPose = 'grip';
+          rTwist = 0.55;
+        } else {
+          rHand = isWin
+            ? new THREE.Vector3(rShoulderPos.x + fwdX * 0.14 + rightX * 0.08, rShoulderPos.y + 0.24 + Math.sin(now * 0.006) * 0.03, rShoulderPos.z + fwdZ * 0.14 + rightZ * 0.08)
+            : new THREE.Vector3(
+                rShoulderPos.x + fwdX * (0.04 + armSwing) + rightX * 0.045,
+                rShoulderPos.y - dropY + Math.abs(armSwing) * 0.04,
+                rShoulderPos.z + fwdZ * (0.04 + armSwing) + rightZ * 0.045
+              );
+          rPole = new THREE.Vector3(-fwdX * 0.85 + rightX * 0.25, -0.15, -fwdZ * 0.85 + rightZ * 0.25);
+        }
         const lPole = new THREE.Vector3(-fwdX * 0.85 - rightX * 0.25, -0.15, -fwdZ * 0.85 - rightZ * 0.25);
-        const rPole = new THREE.Vector3(-fwdX * 0.85 + rightX * 0.25, -0.15, -fwdZ * 0.85 + rightZ * 0.25);
         this.solveArmIK(entry, 'L', lHand, lPole, 'neutral', -0.90);
-        this.solveArmIK(entry, 'R', rHand, rPole, 'neutral', isWin ? 0 : 0.90);
+        this.solveArmIK(entry, 'R', rHand, rPole, rPose, rTwist);
       }
     }
   }

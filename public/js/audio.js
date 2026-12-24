@@ -407,6 +407,132 @@ export class SoundEngine {
         osc.stop(tClack + 0.032);
       }
     }
+
+    // 4. 球落袋後沿桌底實木回球軌道滾動至集球盒的溫潤木軌滾球聲（0.34s 延遲！）
+    this.playBallReturnRoll(0.34);
+  }
+
+  /**
+   * 大力開球 10～15 顆球同時爆裂散開的多層次「炸球立體聲場」！
+   */
+  playBreakExplosion(power = 0.85) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const norm = Math.max(0.35, Math.min(1, power));
+
+    const dur = 0.08;
+    const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) {
+      d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.015));
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2400 + norm * 1200, now);
+    bp.Q.setValueAtTime(0.9, now);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.35 + norm * 0.35, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(bp).connect(g).connect(this.sfxBus || ctx.destination);
+    src.start(now);
+
+    const count = 5 + Math.round(norm * 4);
+    for (let k = 0; k < count; k++) {
+      const t = now + 0.012 + k * (0.008 + Math.random() * 0.014);
+      const f = 2500 + Math.random() * 1400;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, t);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.82, t + 0.025);
+      const og = ctx.createGain();
+      const v = (0.28 - k * 0.025) * norm;
+      og.gain.setValueAtTime(Math.max(0.04, v), t);
+      og.gain.exponentialRampToValueAtTime(0.001, t + 0.028);
+      osc.connect(og).connect(this.sfxBus || ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.032);
+    }
+  }
+
+  /**
+   * 進球後球沿桌底實木回球軌道滾進集球箱的溫潤低頻木軌聲＋輕脆入槽聲
+   */
+  playBallReturnRoll(delaySec = 0.34) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const start = ctx.currentTime + delaySec;
+    const dur = 0.42;
+    const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    let lp = 0;
+    for (let i = 0; i < d.length; i++) {
+      lp = lp * 0.92 + (Math.random() * 2 - 1) * 0.08;
+      const env = Math.sin((i / d.length) * Math.PI);
+      d[i] = lp * env;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(210, start);
+    filter.Q.setValueAtTime(1.6, start);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.11, start);
+    g.gain.exponentialRampToValueAtTime(0.001, start + dur);
+    src.connect(filter).connect(g).connect(this.sfxBus || ctx.destination);
+    src.start(start);
+
+    const endT = start + dur - 0.03;
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(340, endT);
+    osc.frequency.exponentialRampToValueAtTime(135, endT + 0.045);
+    const eg = ctx.createGain();
+    eg.gain.setValueAtTime(0.09, endT);
+    eg.gain.exponentialRampToValueAtTime(0.001, endT + 0.05);
+    osc.connect(eg).connect(this.sfxBus || ctx.destination);
+    osc.start(endT);
+    osc.stop(endT + 0.055);
+  }
+
+  /**
+   * 巧克不足大塞球「滑桿（Miscue）」乾脆木頭打滑聲「咔！」
+   */
+  playMiscueSound() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const dur = 0.075;
+    const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) {
+      d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.012));
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(3100, now);
+    bp.Q.setValueAtTime(3.2, now);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.55, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(bp).connect(g).connect(this.sfxBus || ctx.destination);
+    src.start(now);
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(760, now);
+    osc.frequency.exponentialRampToValueAtTime(290, now + 0.05);
+    const og = ctx.createGain();
+    og.gain.setValueAtTime(0.18, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+    osc.connect(og).connect(this.sfxBus || ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.06);
   }
 
   /**
@@ -491,6 +617,126 @@ export class SoundEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
+
+    if (tauntId === 'bird') {
+      // 🖕 綜藝消音「嗶——！」＋低音霸氣重拍！
+      const bleep = ctx.createOscillator();
+      bleep.type = 'sine';
+      bleep.frequency.setValueAtTime(1000, now);
+      const bg = ctx.createGain();
+      bg.gain.setValueAtTime(0.14, now);
+      bg.gain.setValueAtTime(0.14, now + 0.30);
+      bg.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+      bleep.connect(bg).connect(this.sfxBus || ctx.destination);
+      bleep.start(now);
+      bleep.stop(now + 0.38);
+
+      const bass = ctx.createOscillator();
+      bass.type = 'triangle';
+      bass.frequency.setValueAtTime(150, now);
+      bass.frequency.exponentialRampToValueAtTime(52, now + 0.24);
+      const g2 = ctx.createGain();
+      g2.gain.setValueAtTime(0.28, now);
+      g2.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+      bass.connect(g2).connect(this.sfxBus || ctx.destination);
+      bass.start(now);
+      bass.stop(now + 0.28);
+      return;
+    }
+
+    if (tauntId === 'throat') {
+      // 💀 冷血拔刃「錚——！」金屬劃空音效
+      const dur = 0.28;
+      const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) {
+        const u = i / d.length;
+        d[i] = (Math.random() * 2 - 1) * Math.sin(u * Math.PI) * 0.7;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2200, now);
+      bp.frequency.exponentialRampToValueAtTime(5600, now + dur);
+      bp.Q.setValueAtTime(5.5, now);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.24, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      src.connect(bp).connect(g).connect(this.sfxBus || ctx.destination);
+      src.start(now);
+      return;
+    }
+
+    if (tauntId === 'cry') {
+      // 😭 搞笑假哭「嗚哇～嗚哇～」滑音
+      for (const off of [0.0, 0.34, 0.68]) {
+        const t = now + off;
+        const osc = ctx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(580, t);
+        osc.frequency.exponentialRampToValueAtTime(340, t + 0.26);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.14, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+        osc.connect(g).connect(this.sfxBus || ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.30);
+      }
+      return;
+    }
+
+    if (tauntId === 'shrug') {
+      // 🤷 喜感上揚「欸～？」雙音撥弦
+      for (const [off, f0, f1] of [[0.0, 290, 440], [0.16, 440, 620]]) {
+        const t = now + off;
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f0, t);
+        osc.frequency.exponentialRampToValueAtTime(f1, t + 0.13);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.16, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+        osc.connect(g).connect(this.sfxBus || ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.16);
+      }
+      return;
+    }
+
+    if (tauntId === 'kiss') {
+      // 😘 清脆飛吻「啾！」＋亮金閃光音
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(320, now + 0.12);
+      osc.frequency.exponentialRampToValueAtTime(1480, now + 0.22);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.22, now + 0.12);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+      osc.connect(g).connect(this.sfxBus || ctx.destination);
+      osc.start(now + 0.12);
+      osc.stop(now + 0.26);
+      return;
+    }
+
+    if (tauntId === 'flex') {
+      // 💪 冠軍亮肌銅管強力雙音和弦
+      for (const f of [220, 329.63, 440, 554.37]) {
+        const osc = ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(f, now);
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(1200, now);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.06, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+        osc.connect(lp).connect(g).connect(this.sfxBus || ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.44);
+      }
+      return;
+    }
 
     if (tauntId === 'clap') {
       // 3 下充滿嘲諷感的慢動作掌聲（與 3D 雙手拍合節拍精準同步！）

@@ -29,11 +29,16 @@ let crouchStandReturning = false;
 let focusZoomToggled = false;
 let nudgeHoldDir = 0;
 let targetCycleIdx = 0;
+let hawkEyeOpen = false;
+let mouseStrokeLeftMode = false;
+let mouseStrokeStartY = 0;
+let mouseStrokeMaxPull = 0;
 
 // 完整持久化玩家偏好設定（自動記憶於 localStorage，重開頁面一樣順手！）
 const PREFS_KEY = 'billiards_club_prefs_v3';
 const DEFAULT_PREFS = {
   qualityMode: 'cinema',
+  venueTheme: 'whiskey',
   feltTheme: 'default',
   cueSkin: 'classic',
   hatStyle: 'none',
@@ -51,6 +56,8 @@ const DEFAULT_PREFS = {
   bgmVolume: 65,
   bgmEnabled: false,
   refereeVoice: true,
+  chalkWear: true,
+  mouseStroke: true,
   autoReplay: true,
   showMinimap: true,
   showFps: true,
@@ -277,8 +284,45 @@ const ui = new UIController({
       walkInitializedRoom = '';
       wasMyTurnLastState = null;
       localAimGuideOverride = null;
+      hawkEyeOpen = false;
+      mouseStrokeLeftMode = false;
+      scene3d.setHawkEyeVisible(false);
+      scene3d.setHawkEyeData(null);
+      ui.setHawkEyeButton(false);
+      ui.setMouseStrokeButton(false);
       ui.renderRoom(null, mySocketId, false);
+      socket.emit('list_public_rooms', (res) => {
+        if (res?.ok) ui.renderPublicRooms(res.rooms);
+      });
     });
+  },
+  onRequestPublicRooms() {
+    socket.emit('list_public_rooms', (res) => {
+      if (res?.ok) ui.renderPublicRooms(res.rooms);
+    });
+  },
+  onToggleHawkEye() {
+    if (!roomState?.lastShotHawkEye) {
+      ui.showToast('尚無上一桿軌跡紀錄，先打一桿再開啟鷹眼！');
+      return;
+    }
+    hawkEyeOpen = !hawkEyeOpen;
+    scene3d.setHawkEyeVisible(hawkEyeOpen);
+    ui.setHawkEyeButton(hawkEyeOpen);
+    ui.showToast(hawkEyeOpen ? '🔬 已開啟上一桿 3D 鷹眼軌跡（再按 H 隱藏）' : '已關閉 3D 鷹眼軌跡');
+  },
+  onToggleMouseStrokeMode() {
+    mouseStrokeLeftMode = !mouseStrokeLeftMode;
+    ui.setMouseStrokeButton(mouseStrokeLeftMode);
+    ui.showToast(
+      mouseStrokeLeftMode
+        ? '🖱 已啟用左鍵推拉出桿（按住往下拉桿、放開或往前推即出桿！）'
+        : '🎯 已切回左鍵瞄準（按住右鍵一樣可直接推拉出桿）'
+    );
+  },
+  onSpectatorCheer(kind) {
+    sound.ensureContext();
+    socket.emit('spectator_cheer', { kind });
   },
   onUpdateSettings(patch) {
     socket.emit('update_settings', patch, (res) => {
@@ -468,6 +512,7 @@ ui.setMutedButton(false);
 function applyAllPrefs(syncAppearance = false) {
   const qMode = prefs.qualityMode || (prefs.highQuality === false ? 'pro120' : 'cinema');
   scene3d.setQualityMode(qMode);
+  scene3d.setVenueTheme(prefs.venueTheme || 'whiskey');
   scene3d.setFeltTheme(prefs.feltTheme);
   scene3d.setCueSkin(prefs.cueSkin);
   scene3d.setCueBallStyle(prefs.cueBallStyle || 'pro_dots');
@@ -490,6 +535,8 @@ function applyAllPrefs(syncAppearance = false) {
     localAimGuideOverride = prefs.aimGuide;
     scene3d.setAimGuideMode(prefs.aimGuide);
     ui.setAimGuideButton(prefs.aimGuide);
+    const activeChalkOwner = getActiveLocalChalkOwner(roomState);
+    ui.setChalkLevelUI(activeChalkOwner?.chalkLevel ?? 100, prefs.chalkWear !== false);
     if (syncAppearance) {
       socket.emit('update_appearance', {
         cueSkin: prefs.cueSkin,
@@ -501,6 +548,16 @@ function applyAllPrefs(syncAppearance = false) {
     }
   }
   ui.syncPrefsUI(prefs);
+}
+
+function getActiveLocalChalkOwner(room) {
+  if (!room?.members) return null;
+  if (room.roomType === 'local2p' && room.match) {
+    const activeId = room.match.activeShooterId || room.match.players[room.match.currentTurnIndex]?.id;
+    const activeM = room.members.find(m => m.id === activeId);
+    if (activeM) return activeM;
+  }
+  return room.members.find(m => m.id === mySocketId) || room.members[0] || null;
 }
 
 function applyPrefsPatch(patch) {
@@ -522,12 +579,25 @@ socket.on('connect', () => {
   const wasDisconnected = mySocketId !== null && mySocketId !== socket.id;
   mySocketId = socket.id;
   saveCareerAndSync();
+  socket.emit('list_public_rooms', (res) => {
+    if (res?.ok) ui.renderPublicRooms(res.rooms);
+  });
   if (wasDisconnected && roomState) {
     ui.showToast('已重新連上伺服器！若房間已重啟請重新開局。');
   }
   if (roomState) {
     ui.renderRoom(roomState, mySocketId, canControlCurrentTurn());
   }
+});
+
+socket.on('public_rooms_update', (rooms) => {
+  ui.renderPublicRooms(rooms);
+});
+
+socket.on('spectator_cheer', ({ sender, kind }) => {
+  sound.playAudienceReaction(kind === 'big' ? 'big' : 'light');
+  scene3d.triggerAudienceCheer(kind === 'big' ? 'big' : 'light');
+  ui.showToast(kind === 'big' ? `🔥 ${sender} 帶動全場熱烈喝采！` : `👏 ${sender} 拍手叫好！`);
 });
 
 socket.on('disconnect', () => {
@@ -549,8 +619,16 @@ socket.on('room_state', (room) => {
   scene3d.setAimGuideMode(activeAimGuide);
   ui.setAimGuideButton(activeAimGuide);
 
-  // 同步房間所有玩家的 3D 人像
+  // 同步房間所有玩家的 3D 人像、巧克殘量與上一桿 3D 鷹眼軌跡資料（絕不自動開啟，保持玩家手動切換！）
   scene3d.syncMembers(room.members, room.settings.modeId);
+  const chalkOwner = getActiveLocalChalkOwner(room);
+  ui.setChalkLevelUI(chalkOwner?.chalkLevel ?? 100, prefs.chalkWear !== false);
+  scene3d.setHawkEyeData(room.lastShotHawkEye || null);
+  if (!room.lastShotHawkEye && hawkEyeOpen) {
+    hawkEyeOpen = false;
+    scene3d.setHawkEyeVisible(false);
+    ui.setHawkEyeButton(false);
+  }
 
   // 首次進房時載入伺服器指派給自己的預設桌邊站位
   if (room.code !== walkInitializedRoom) {
@@ -690,13 +768,30 @@ socket.on('avatar_sync', (pose) => {
   scene3d.applyRemoteAvatarPose(pose);
 });
 
-socket.on('shot_fired', ({ shooterId, angle, power, spinY = 0, elevation = 0, breakSpeedKmh = 0 }) => {
+socket.on('shot_fired', ({ shooterId, angle, power, spinY = 0, elevation = 0, breakSpeedKmh = 0, wasBreakShot = false, miscue = false, chalkLevel = null }) => {
   if (roomState?.match) {
     roomState.match.phase = 'simulating';
   }
   focusZoomToggled = false;
   ui.setFocusZoomButton(false);
-  sound.playCueStrike(power);
+  // 擊球瞬間自動收起上一桿鷹眼軌跡避免殘影遮擋滾球（等這桿停球後隨時可按 H 開啟最新軌跡！）
+  if (hawkEyeOpen) {
+    hawkEyeOpen = false;
+    scene3d.setHawkEyeVisible(false);
+    ui.setHawkEyeButton(false);
+  }
+  if (miscue) {
+    sound.playMiscueSound();
+    ui.showToast('⚠️ 皮頭巧克不足滑桿了！按 X 擦巧克補滿 100% 抓力');
+  } else {
+    sound.playCueStrike(power);
+    if (wasBreakShot && power >= 0.50) {
+      sound.playBreakExplosion(power);
+    }
+  }
+  if (chalkLevel !== null && (shooterId === mySocketId || roomState?.roomType === 'local2p')) {
+    ui.setChalkLevelUI(chalkLevel, prefs.chalkWear !== false);
+  }
   if (breakSpeedKmh > 0) {
     ui.showBreakSpeed(breakSpeedKmh);
     if (shooterId === mySocketId && careerProfile && breakSpeedKmh > (careerProfile.bestBreakSpeedKmh || 0)) {
@@ -761,9 +856,12 @@ socket.on('physics_frame', ({ balls, audio }) => {
   }
 });
 
-socket.on('avatar_chalk_rub', ({ id }) => {
+socket.on('avatar_chalk_rub', ({ id, chalkLevel = 100 }) => {
   scene3d.triggerAvatarChalkRub(id);
   sound.playChalkRub();
+  if (id === mySocketId || roomState?.roomType === 'local2p') {
+    ui.setChalkLevelUI(chalkLevel, prefs.chalkWear !== false);
+  }
 });
 
 socket.on('chat_message', (msg) => {
@@ -1027,7 +1125,8 @@ function fireShot(power) {
     power: p,
     spinX: aim.spinX,
     spinY: aim.spinY,
-    elevation: aim.elevation
+    elevation: aim.elevation,
+    chalkWear: prefs.chalkWear !== false
   };
   aim.power = 0;
   aim.charging = false;
@@ -1080,10 +1179,21 @@ canvas.addEventListener('pointerdown', (e) => {
   } else if (preferredCameraMode === 'orbit') {
     dragMode = (e.button === 0 && canShootNow()) ? 'aim' : 'orbit';
   } else if (preferredCameraMode === 'fp') {
-    if (e.button === 0 && canShootNow()) {
+    const startMouseStroke = canShootNow() && (
+      (e.button === 2 && prefs.mouseStroke !== false) ||
+      (e.button === 0 && mouseStrokeLeftMode)
+    );
+    if (startMouseStroke) {
+      dragMode = 'mouse_stroke';
+      mouseStrokeStartY = e.clientY;
+      mouseStrokeMaxPull = 0;
+      aim.charging = true;
+      aim.power = 0;
+      ui.setPowerUI(0);
+    } else if (e.button === 0 && canShootNow()) {
       dragMode = 'aim';
     } else if (e.button === 2) {
-      // 在第一人稱下按右鍵拖曳可直接原地站起環顧（走動觀察），而非跳去 3D 自由
+      // 未啟用滑鼠推拉桿時，右鍵拖曳原地站起環顧（走動觀察），絕不跳去 3D 自由
       setActiveCameraMode('walk');
       dragMode = 'walk_look';
     } else {
@@ -1107,6 +1217,32 @@ canvas.addEventListener('pointermove', (e) => {
   lastPointerX = e.clientX;
   lastPointerY = e.clientY;
 
+  if (dragMode === 'mouse_stroke') {
+    if (!canShootNow()) {
+      dragMode = null;
+      aim.charging = false;
+      aim.power = 0;
+      ui.setPowerUI(0);
+      return;
+    }
+    const pullPx = Math.max(0, e.clientY - mouseStrokeStartY);
+    const pullPower = Math.min(1, pullPx / 230);
+    mouseStrokeMaxPull = Math.max(mouseStrokeMaxPull, pullPower);
+    // 真實往前推進出桿偵測（往下拉後快速往前推即乾脆俐落出桿！）
+    if (mouseStrokeMaxPull >= 0.12 && dy < -15 && pullPower < mouseStrokeMaxPull * 0.45) {
+      const fireP = Math.max(0.06, Math.min(1, mouseStrokeMaxPull));
+      dragMode = null;
+      mouseStrokeMaxPull = 0;
+      fireShot(fireP);
+      return;
+    }
+    aim.power = pullPower;
+    aim.charging = pullPower > 0.01;
+    ui.setPowerUI(pullPower);
+    syncAimToServer();
+    return;
+  }
+
   if (dragMode === 'walk_look') {
     myWalkPose.yaw += dx * 0.0055;
     myWalkPose.pitch = Math.max(-1.05, Math.min(0.58, myWalkPose.pitch - dy * 0.0045));
@@ -1127,9 +1263,27 @@ canvas.addEventListener('pointermove', (e) => {
 });
 
 canvas.addEventListener('pointerup', () => {
+  if (dragMode === 'mouse_stroke') {
+    dragMode = null;
+    mouseStrokeMaxPull = 0;
+    aim.charging = false;
+    if (aim.power >= 0.06 && canShootNow()) {
+      fireShot(aim.power);
+    } else {
+      aim.power = 0;
+      ui.setPowerUI(0);
+      syncAimToServer(true);
+    }
+    return;
+  }
   dragMode = null;
 });
 canvas.addEventListener('pointercancel', () => {
+  if (dragMode === 'mouse_stroke') {
+    aim.charging = false;
+    aim.power = 0;
+    ui.setPowerUI(0);
+  }
   dragMode = null;
 });
 
@@ -1183,6 +1337,16 @@ window.addEventListener('keydown', (e) => {
     socket.emit('set_placing_mode', nextPlacing);
   } else if (e.code === 'KeyR' && roomState?.roomType === 'challenge' && roomState?.status === 'playing') {
     socket.emit('retry_challenge');
+  } else if (e.code === 'KeyR' && roomState?.roomType === 'solo' && roomState?.canUndo && roomState?.status === 'playing') {
+    socket.emit('undo_shot', (res) => {
+      if (!res?.ok && res?.error) ui.showToast(res.error);
+      else ui.showToast('🔁 已還原上一球位，可重新演練！');
+    });
+  } else if (e.code === 'KeyH' && roomState?.status === 'playing' && roomState?.lastShotHawkEye) {
+    hawkEyeOpen = !hawkEyeOpen;
+    scene3d.setHawkEyeVisible(hawkEyeOpen);
+    ui.setHawkEyeButton(hawkEyeOpen);
+    ui.showToast(hawkEyeOpen ? '🔬 已開啟 3D 鷹眼軌跡' : '已關閉 3D 鷹眼軌跡');
   } else if (e.code === 'KeyN' && canShootNow()) {
     cycleLegalTarget();
   } else if (e.code === 'KeyX' && roomState?.status === 'playing') {
@@ -1227,9 +1391,11 @@ window.addEventListener('keydown', (e) => {
         ui.showToast('已切回第一人稱瞄準，再按住空白鍵即可出桿！');
       }
     }
-  } else if (e.code === 'Escape' && spaceCharging) {
+  } else if (e.code === 'Escape' && (spaceCharging || dragMode === 'mouse_stroke')) {
     spaceCharging = false;
     spaceCanceled = true;
+    if (dragMode === 'mouse_stroke') dragMode = null;
+    mouseStrokeMaxPull = 0;
     aim.power = 0;
     aim.charging = false;
     ui.setPowerUI(0);

@@ -158,6 +158,7 @@ export class RoomManager {
       cueSkin: CUE_SKINS[opts.cueSkin] ? opts.cueSkin : 'classic',
       characterId: validCharId,
       bodyType: (validCharId === 'sophia' || validCharId === 'olivia') ? 'female' : 'male',
+      chalkLevel: 100,
       rankBadge: opts.rankBadge || '🥉 業餘新手',
       avatar: getDefaultAvatarPose(0, modeId)
     };
@@ -165,6 +166,7 @@ export class RoomManager {
     const room = {
       code,
       roomType,
+      isPublic: roomType === 'online' ? (opts.isPublic !== false) : false,
       aiLevel,
       hostId: socket.id,
       settings: {
@@ -207,6 +209,7 @@ export class RoomManager {
       lastShotParams: null,
       preShotSnapshot: null,
       lastReplay: null,
+      lastShotHawkEye: null,
       undoStack: [],
       aimState: {
         angle: 0,
@@ -339,7 +342,39 @@ export class RoomManager {
     }
 
     this.broadcastRoomState(room);
+    if (room.roomType === 'online') this.broadcastPublicRooms();
     return { ok: true, code, room: this.serializeRoom(room) };
+  }
+
+  /**
+   * 取得目前所有開放加入／觀戰的線上公開對戰房間清單（🌐 公開大廳！）
+   */
+  getPublicRooms() {
+    const list = [];
+    for (const room of this.rooms.values()) {
+      if (room.roomType !== 'online' || !room.isPublic) continue;
+      const host = room.members.find(m => m.id === room.hostId) || room.members[0];
+      const playersCount = room.members.filter(m => m.role === 'player').length;
+      const spectatorsCount = room.members.filter(m => m.role === 'spectator').length;
+      list.push({
+        code: room.code,
+        modeId: room.settings.modeId,
+        modeName: GAME_MODES[room.settings.modeId]?.shortName || room.settings.modeId,
+        hostName: host?.name || '房主',
+        playersCount,
+        maxPlayers: room.settings.doubles ? 4 : (room.settings.maxPlayers || 2),
+        spectatorsCount,
+        status: room.status,
+        doubles: Boolean(room.settings.doubles),
+        raceTo: room.settings.raceTo || 1,
+        shotClockSec: room.settings.shotClockSec || 0
+      });
+    }
+    return list;
+  }
+
+  broadcastPublicRooms() {
+    this.io.emit('public_rooms_update', this.getPublicRooms());
   }
 
   /**
@@ -381,6 +416,7 @@ export class RoomManager {
       cueSkin: CUE_SKINS[cueSkin] ? cueSkin : 'classic',
       characterId: validCharId,
       bodyType: (validCharId === 'sophia' || validCharId === 'olivia') ? 'female' : 'male',
+      chalkLevel: 100,
       rankBadge: '🥉 業餘新手',
       avatar: getDefaultAvatarPose(slotIdx, room.settings.modeId)
     };
@@ -395,6 +431,7 @@ export class RoomManager {
 
     this.pushSystemChat(room, `${member.name} 加入了房間（${role === 'player' ? '參賽席' : '觀戰席'}）。`);
     this.broadcastRoomState(room);
+    if (room.roomType === 'online') this.broadcastPublicRooms();
     return { ok: true, code: room.code, room: this.serializeRoom(room) };
   }
 
@@ -419,6 +456,7 @@ export class RoomManager {
       this.stopSimulation(room);
       this.stopShotClock(room);
       this.rooms.delete(code);
+      if (room.roomType === 'online') this.broadcastPublicRooms();
       return;
     }
 
@@ -510,6 +548,7 @@ export class RoomManager {
     }
 
     this.broadcastRoomState(room);
+    if (room.roomType === 'online') this.broadcastPublicRooms();
     return { ok: true };
   }
 
@@ -653,6 +692,7 @@ export class RoomManager {
     const needReset = Boolean(opts.resetSeries || room.status === 'lobby' || room.series?.championKey);
     this.startMatchInternal(room, { resetSeries: needReset });
     this.broadcastRoomState(room);
+    if (room.roomType === 'online') this.broadcastPublicRooms();
     return { ok: true };
   }
 
@@ -670,10 +710,12 @@ export class RoomManager {
     room.settings.doubles = false;
 
     const host = room.members[0];
+    for (const m of room.members) m.chalkLevel = 100;
     room.match = buildChallengeMatchState(ch.id, { id: host.id, name: host.name });
     room.status = 'playing';
     room.undoStack = [];
     room.lastReplay = null;
+    room.lastShotHawkEye = null;
     room.aimState = { angle: 0, power: 0, spinX: 0, spinY: 0, elevation: 0, charging: false };
   }
 
@@ -787,6 +829,8 @@ export class RoomManager {
     room.status = 'playing';
     room.undoStack = [];
     room.lastReplay = null;
+    room.lastShotHawkEye = null;
+    for (const m of room.members) m.chalkLevel = 100;
     room.aimState = { angle: 0, power: 0, spinX: 0, spinY: 0, elevation: 0, charging: false };
 
     // 重置本局 Shot Clock 加時次數（每方每局各 1 次 +30s 特權！）
@@ -1225,7 +1269,7 @@ export class RoomManager {
   /**
    * 執行擊球！啟動權威物理模擬循環（支援仰角跳球與大弧線扎桿）
    */
-  shoot(socket, { angle, power, spinX = 0, spinY = 0, elevation = 0 } = {}) {
+  shoot(socket, { angle, power, spinX = 0, spinY = 0, elevation = 0, chalkWear = false } = {}) {
     const room = this.getRoomBySocket(socket);
     if (!room || !room.match) return { ok: false, error: '不在球局中' };
     if (!this.canControlCurrentTurn(room, socket.id)) return { ok: false, error: '還沒輪到你擊球' };
@@ -1247,20 +1291,19 @@ export class RoomManager {
     const el = Math.max(0, Math.min(1, Number(elevation) || 0));
     if (!Number.isFinite(a)) return { ok: false, error: '角度無效' };
 
-    return this.executeShotInternal(room, a, p, sx, sy, el);
+    return this.executeShotInternal(room, a, p, sx, sy, el, { chalkWear: Boolean(chalkWear), isHuman: true });
   }
 
   /**
-   * 內部共用擊球執行（人類玩家與 AI 電腦共用同一套權威物理與事件廣播！）
+   * 內部共用擊球執行（人類玩家與 AI 電腦共用同一套權威物理與事件廣播！支援真實巧克耗損與 3D 鷹眼軌跡採樣！）
    */
-  executeShotInternal(room, a, p, sx = 0, sy = 0, el = 0) {
+  executeShotInternal(room, a, p, sx = 0, sy = 0, el = 0, meta = {}) {
     const cue = room.match?.balls?.find(b => b.id === 0);
     if (!cue || cue.pocketed) return { ok: false, error: '母球尚未擺放' };
 
     this.clearAITimers(room);
     this.stopShotClock(room);
     room.match.snookerFoulChoice = null;
-    room.lastShotParams = { angle: a, power: p, spinX: sx, spinY: sy, elevation: el };
 
     if (room.roomType === 'solo') {
       room.undoStack.push(structuredClone(room.match));
@@ -1268,6 +1311,29 @@ export class RoomManager {
     }
 
     const activeShooter = this.getActiveShooter(room) || room.match.players[room.match.currentTurnIndex];
+    const activeMember = room.members.find(m => m.id === activeShooter?.id);
+
+    // 🧱 真實巧克耗損與滑桿（Miscue）物理機制（僅在人類玩家開啟真實巧克耗損、抓力 < 22% 又打大塞時觸發！）
+    let finalAngle = a;
+    let finalPower = p;
+    let finalSpinX = sx;
+    let finalSpinY = sy;
+    let isMiscue = false;
+    if (meta.isHuman && activeMember) {
+      const curChalk = activeMember.chalkLevel ?? 100;
+      const spinMag = Math.hypot(sx, sy);
+      if (meta.chalkWear && curChalk < 22 && spinMag > 0.62) {
+        isMiscue = true;
+        finalPower = Math.max(0.08, p * 0.42);
+        finalAngle = a + (Math.random() - 0.5) * 0.24;
+        finalSpinX = sx * 0.25;
+        finalSpinY = sy * 0.25;
+      }
+      const wear = Math.round(11 + spinMag * 10 + p * 4);
+      activeMember.chalkLevel = Math.max(0, curChalk - wear);
+    }
+
+    room.lastShotParams = { angle: finalAngle, power: finalPower, spinX: finalSpinX, spinY: finalSpinY, elevation: el, miscue: isMiscue };
     room.preShotSnapshot = capturePreShotSnapshot(room.match);
     room.shotSummary = {
       firstCueContactId: null,
@@ -1285,31 +1351,43 @@ export class RoomManager {
     room.currentReplayMeta = {
       modeId: room.match.modeId,
       shooterName: activeShooter.name,
-      angle: a
+      angle: finalAngle
+    };
+    // 🔬 3D 鷹眼軌跡紀錄器（記錄母球＋第一顆撞擊目標球行進軌跡與吃庫反彈點）
+    room.currentHawkEye = {
+      modeId: room.match.modeId,
+      cuePath: [{ x: Number(cue.x.toFixed(3)), y: Number((cue.y || 0).toFixed(3)), z: Number(cue.z.toFixed(3)) }],
+      objId: null,
+      objPath: [],
+      contactPoint: null,
+      railPoints: []
     };
 
     room.match.phase = 'simulating';
     room.match.ballInHand = false;
-    room.aimState = { angle: a, power: 0, spinX: sx, spinY: sy, elevation: el, charging: false };
+    room.aimState = { angle: finalAngle, power: 0, spinX: finalSpinX, spinY: finalSpinY, elevation: el, charging: false };
 
     const wasBreakShot = Boolean(room.match.isBreakShot);
-    applyCueShot(cue, a, p, sx, sy, el);
+    applyCueShot(cue, finalAngle, finalPower, finalSpinX, finalSpinY, el);
     const launchSpeedMs = Math.hypot(cue.vx || 0, cue.vz || 0);
     // 真實世界職業開球測速（換算成真實 9 呎球桌 km/h：最大力 ~38.5 km/h！）
     const breakSpeedKmh = wasBreakShot ? Number((launchSpeedMs * 5.65).toFixed(1)) : 0;
 
     this.io.to(room.code).emit('shot_fired', {
       shooterId: activeShooter.id,
-      angle: a,
-      power: p,
-      spinX: sx,
-      spinY: sy,
+      angle: finalAngle,
+      power: finalPower,
+      spinX: finalSpinX,
+      spinY: finalSpinY,
       elevation: el,
-      breakSpeedKmh
+      breakSpeedKmh,
+      wasBreakShot,
+      miscue: isMiscue,
+      chalkLevel: activeMember?.chalkLevel ?? 100
     });
 
     this.startSimulationLoop(room);
-    return { ok: true };
+    return { ok: true, miscue: isMiscue };
   }
 
   /**
@@ -1477,6 +1555,34 @@ export class RoomManager {
             snapBalls.map(b => ({ id: b.id, x: b.x, y: b.y, z: b.z, pocketed: b.pocketed }))
           );
         }
+        // 🔬 3D 鷹眼軌跡採樣（每 3 幀或停球時取點，精準畫出母球與首撞目標球走位曲線＋吃庫點！）
+        if (room.currentHawkEye && (tickCount % 3 === 0 || ev.maxRailHit > 0.1 || !moving || timedOut)) {
+          const hk = room.currentHawkEye;
+          const cb = snapBalls.find(b => b.id === 0);
+          if (cb && !cb.pocketed && hk.cuePath.length < 65) {
+            const last = hk.cuePath[hk.cuePath.length - 1];
+            if (!last || Math.hypot(cb.x - last.x, cb.z - last.z) > 0.032) {
+              hk.cuePath.push({ x: Number(cb.x.toFixed(3)), y: Number((cb.y || 0).toFixed(3)), z: Number(cb.z.toFixed(3)) });
+            }
+            if (ev.maxRailHit > 0.18 && hk.railPoints.length < 10) {
+              hk.railPoints.push({ x: Number(cb.x.toFixed(3)), z: Number(cb.z.toFixed(3)) });
+            }
+          }
+          const fid = room.shotSummary?.firstCueContactId;
+          if (fid !== null && fid !== undefined) {
+            if (hk.objId === null) {
+              hk.objId = fid;
+              if (cb) hk.contactPoint = { x: Number(cb.x.toFixed(3)), z: Number(cb.z.toFixed(3)) };
+            }
+            const ob = snapBalls.find(b => b.id === hk.objId);
+            if (ob && hk.objPath.length < 65) {
+              const lastO = hk.objPath[hk.objPath.length - 1];
+              if (!lastO || Math.hypot(ob.x - lastO.x, ob.z - lastO.z) > 0.032) {
+                hk.objPath.push({ x: Number(ob.x.toFixed(3)), y: Number((ob.y || 0).toFixed(3)), z: Number(ob.z.toFixed(3)) });
+              }
+            }
+          }
+        }
         this.io.to(room.code).emit('physics_frame', {
           balls: snapBalls,
           audio: accAudio
@@ -1575,6 +1681,10 @@ export class RoomManager {
       }
     }
     room.currentReplayFrames = null;
+    if (room.currentHawkEye && room.currentHawkEye.cuePath.length >= 2) {
+      room.lastShotHawkEye = room.currentHawkEye;
+    }
+    room.currentHawkEye = null;
 
     if (room.match.phase === 'frame_over') {
       this.stopShotClock(room);
@@ -1754,7 +1864,7 @@ export class RoomManager {
   }
 
   /**
-   * 3D 紳士真實擦巧克動作廣播（手持巧克在皮頭上畫圈擦拭＋真實沙沙擦巧克音效！）
+   * 3D 紳士真實擦巧克動作廣播（手持巧克在皮頭上畫圈擦拭＋補滿 100% 巧克抓力＋真實沙沙音效！）
    */
   triggerChalkRub(socket) {
     const room = this.getRoomBySocket(socket);
@@ -1767,7 +1877,26 @@ export class RoomManager {
       const curMember = room.members.find(m => m.id === curPlayer?.id);
       if (curMember) actor = curMember;
     }
-    this.io.to(room.code).emit('avatar_chalk_rub', { id: actor.id, name: actor.name });
+    actor.chalkLevel = 100;
+    this.io.to(room.code).emit('avatar_chalk_rub', { id: actor.id, name: actor.name, chalkLevel: 100 });
+  }
+
+  /**
+   * 👏 線上觀戰席／場邊玩家即時拍手喝采（連動全場 4 位坐姿 3D VIP 觀眾同步鼓掌＋立體現場掌聲！）
+   */
+  triggerSpectatorCheer(socket, { kind = 'light' } = {}) {
+    const room = this.getRoomBySocket(socket);
+    if (!room) return;
+    const member = room.members.find(m => m.id === socket.id);
+    if (!member) return;
+    const now = Date.now();
+    if (member.lastCheerTs && now - member.lastCheerTs < 1500) return;
+    member.lastCheerTs = now;
+    const safeKind = kind === 'big' ? 'big' : 'light';
+    this.io.to(room.code).emit('spectator_cheer', {
+      sender: member.name,
+      kind: safeKind
+    });
   }
 
   /**
@@ -1780,6 +1909,12 @@ export class RoomManager {
     if (!member) return;
 
     const TAUNTS = {
+      bird:   '🖕 吃我這根啦！',
+      throat: '💀 準備被我清台吧！',
+      cry:    '😭 哎呀打歪囉別哭～',
+      shrug:  '🤷 這也能失誤？我傻眼',
+      kiss:   '😘 謝謝招待，換我收尾',
+      flex:   '💪 這叫職業級，懂嗎？',
       beckon: '😏 就這？來啊！',
       clap:   '👏 打得真好（棒讀）',
       hattip: '🎩 承讓了各位～',
@@ -1805,16 +1940,24 @@ export class RoomManager {
       label: TAUNTS[safeId]
     });
 
-    // 彩蛋：在 AI 對戰模式嘲諷電腦時，AI 站在一旁有機會帥氣回嗆！
+    // 彩蛋：在 AI 對戰模式嘲諷電腦時，AI 站在一旁有機會帥氣回嗆（你比中指它還可能回敬喔！）
     if (room.roomType === 'vs_ai' && room.match && room.match.phase !== 'simulating') {
       const aiMember = room.members.find(m => m.isAI);
       const curShooterId = room.match.players[room.match.currentTurnIndex]?.id;
-      if (aiMember && curShooterId !== aiMember.id && Math.random() < 0.65) {
-        const replies = [
-          { tauntId: 'hattip', label: '🎩 等會兒看我清台' },
-          { tauntId: 'beckon', label: '😏 儘管放馬過來！' },
-          { tauntId: 'clap',   label: '👏 希望這桿別失誤喔' }
-        ];
+      if (aiMember && curShooterId !== aiMember.id && Math.random() < 0.72) {
+        const replies = safeId === 'bird'
+          ? [
+              { tauntId: 'bird',   label: '🖕 禮尚往來，這根還你！' },
+              { tauntId: 'throat', label: '💀 等著看我一桿清台！' },
+              { tauntId: 'kiss',   label: '😘 別生氣嘛，球技最重要' }
+            ]
+          : [
+              { tauntId: 'hattip', label: '🎩 等會兒看我清台' },
+              { tauntId: 'beckon', label: '😏 儘管放馬過來！' },
+              { tauntId: 'shrug',  label: '🤷 嘴上功夫倒是很強' },
+              { tauntId: 'flex',   label: '💪 等等讓你見識實力' },
+              { tauntId: 'cry',    label: '😭 等等輸了別哭鼻子喔' }
+            ];
         const pick = replies[Math.floor(Math.random() * replies.length)];
         setTimeout(() => {
           if (!this.rooms.has(room.code)) return;
@@ -1877,6 +2020,7 @@ export class RoomManager {
         cueSkin: m.cueSkin || 'classic',
         characterId: m.characterId || (m.bodyType === 'female' ? 'sophia' : 'james'),
         bodyType: m.bodyType || 'male',
+        chalkLevel: m.chalkLevel ?? 100,
         avatar: m.avatar || getDefaultAvatarPose(m.colorIndex ?? 0, room.settings.modeId),
         isLocalPartner: Boolean(m.isLocalPartner),
         isAI: Boolean(m.isAI),
@@ -1886,6 +2030,8 @@ export class RoomManager {
       arenaQueue: room.arenaQueue,
       canUndo: room.roomType === 'solo' && room.undoStack.length > 0,
       hasReplay: Boolean(room.lastReplay),
+      lastShotHawkEye: room.lastShotHawkEye || null,
+      isPublic: Boolean(room.isPublic),
       match: room.match
         ? {
             ...room.match,

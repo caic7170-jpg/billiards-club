@@ -107,6 +107,14 @@ export function createServer({ port = Number(process.env.PORT) || 3000 } = {}) {
       if (typeof cb === 'function') cb({ ok: true, leaderboard: roomManager.getLeaderboard() });
     });
 
+    socket.on('list_public_rooms', (cb) => {
+      if (typeof cb === 'function') cb({ ok: true, rooms: roomManager.getPublicRooms() });
+    });
+
+    socket.on('spectator_cheer', (payload) => {
+      roomManager.triggerSpectatorCheer(socket, payload);
+    });
+
     socket.on('return_to_lobby', (cb) => {
       const res = roomManager.returnToLobby(socket);
       if (typeof cb === 'function') cb(res);

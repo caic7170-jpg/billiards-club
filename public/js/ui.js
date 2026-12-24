@@ -37,9 +37,17 @@ export class UIController {
       swatchAccentColor: document.getElementById('swatch-accent-color'),
       segCueSkin: document.getElementById('seg-cue-skin'),
       segFeltTheme: document.getElementById('seg-felt-theme'),
+      segVenueTheme: document.getElementById('seg-venue-theme'),
       segCueballStyle: document.getElementById('seg-cueball-style'),
       breakSpeedBadge: document.getElementById('break-speed-badge'),
       callPocketCheck: document.getElementById('call-pocket-check'),
+      onlinePublicCheck: document.getElementById('online-public-check'),
+      btnOpenPublicRooms: document.getElementById('btn-open-public-rooms'),
+      publicRoomsCount: document.getElementById('public-rooms-count'),
+      publicRoomsModal: document.getElementById('public-rooms-modal'),
+      btnRefreshPublicRooms: document.getElementById('btn-refresh-public-rooms'),
+      btnClosePublicRooms: document.getElementById('btn-close-public-rooms'),
+      publicRoomsList: document.getElementById('public-rooms-list'),
       btnHomeCareer: document.getElementById('btn-home-career'),
       btnHomeChallenges: document.getElementById('btn-home-challenges'),
       btnOpenChallengesCard: document.getElementById('btn-open-challenges-card'),
@@ -114,11 +122,17 @@ export class UIController {
       tauntPopover: document.getElementById('taunt-popover'),
       tauntOptBtns: document.querySelectorAll('.taunt-opt'),
       btnChalkRub: document.getElementById('btn-chalk-rub'),
+      chalkPctPill: document.getElementById('chalk-pct-pill'),
       btnChalkToss: document.getElementById('btn-chalk-toss'),
+      btnHawkeye: document.getElementById('btn-hawkeye'),
       btnUndo: document.getElementById('btn-undo'),
       btnPlaceCue: document.getElementById('btn-place-cue'),
       btnAimGuide: document.getElementById('btn-aim-guide'),
       btnReplay: document.getElementById('btn-replay'),
+      btnMouseStroke: document.getElementById('btn-mouse-stroke'),
+      spectatorCheerBar: document.getElementById('spectator-cheer-bar'),
+      btnCheerLight: document.getElementById('btn-cheer-light'),
+      btnCheerBig: document.getElementById('btn-cheer-big'),
       btnConcede: document.getElementById('btn-concede'),
       btnHudCareer: document.getElementById('btn-hud-career'),
       btnOpenSettings: document.getElementById('btn-open-settings'),
@@ -133,6 +147,7 @@ export class UIController {
       btnCloseSettings: document.getElementById('btn-close-settings'),
       btnResetSettings: document.getElementById('btn-reset-settings'),
       setQuality: document.getElementById('set-quality'),
+      setVenueTheme: document.getElementById('set-venue-theme'),
       setFeltTheme: document.getElementById('set-felt-theme'),
       setCueSkin: document.getElementById('set-cue-skin'),
       setHatStyle: document.getElementById('set-hat-style'),
@@ -152,6 +167,8 @@ export class UIController {
       valBgmVol: document.getElementById('val-bgm-vol'),
       setBgmOn: document.getElementById('set-bgm-on'),
       setRefereeVoice: document.getElementById('set-referee-voice'),
+      setChalkWear: document.getElementById('set-chalk-wear'),
+      setMouseStroke: document.getElementById('set-mouse-stroke'),
       setAutoReplay: document.getElementById('set-auto-replay'),
       setShowMinimap: document.getElementById('set-show-minimap'),
       setShowFps: document.getElementById('set-show-fps'),
@@ -280,6 +297,7 @@ export class UIController {
     bindSeg(this.el.swatchAccentColor, this.el.accentColorSelect, (v) => this.cb.onUpdatePref?.({ colorIndex: Number(v) || 0 }));
     bindSeg(this.el.segCueSkin, this.el.cueSkinSelect, (v) => this.cb.onUpdatePref?.({ cueSkin: v }));
     bindSeg(this.el.segFeltTheme, this.el.feltThemeSelect, (v) => this.cb.onUpdatePref?.({ feltTheme: v }));
+    bindSeg(this.el.segVenueTheme, null, (v) => this.cb.onUpdatePref?.({ venueTheme: v }));
     bindSeg(this.el.segCueballStyle, null, (v) => this.cb.onUpdatePref?.({ cueBallStyle: v }));
 
     this.el.feltThemeSelect.addEventListener('change', () => {
@@ -354,9 +372,28 @@ export class UIController {
         modeId: this.selectedMode,
         playerName: this.el.playerNameInput.value,
         aimGuide: this.el.aimGuideSelect.value,
+        isPublic: Boolean(this.el.onlinePublicCheck?.checked ?? true),
         ...getCustomOpts()
       });
     });
+
+    // 🌐 線上公開對戰大廳
+    const openPublicRooms = () => {
+      this.cb.onRequestPublicRooms?.();
+      this.el.publicRoomsModal?.classList.remove('hidden');
+    };
+    this.el.btnOpenPublicRooms?.addEventListener('click', openPublicRooms);
+    this.el.btnRefreshPublicRooms?.addEventListener('click', () => {
+      this.cb.onRequestPublicRooms?.();
+      this.el.btnRefreshPublicRooms.blur();
+    });
+    this.el.btnClosePublicRooms?.addEventListener('click', () => {
+      this.el.publicRoomsModal?.classList.add('hidden');
+    });
+    this.el.publicRoomsModal?.addEventListener('click', (e) => {
+      if (e.target === this.el.publicRoomsModal) this.el.publicRoomsModal.classList.add('hidden');
+    });
+    this.getCustomOpts = getCustomOpts;
 
     this.el.btnStartAI.addEventListener('click', () => {
       this.cb.onCreateRoom({
@@ -478,6 +515,7 @@ export class UIController {
     // 綁定設定彈窗所有即時控制項（自動同步大廳選單與 localStorage！）
     const emitPref = (patch) => this.cb.onUpdatePref(patch);
     this.el.setQuality.addEventListener('change', () => emitPref({ qualityMode: this.el.setQuality.value }));
+    this.el.setVenueTheme?.addEventListener('change', () => emitPref({ venueTheme: this.el.setVenueTheme.value }));
     this.el.setFeltTheme.addEventListener('change', () => emitPref({ feltTheme: this.el.setFeltTheme.value }));
     this.el.setCueSkin.addEventListener('change', () => emitPref({ cueSkin: this.el.setCueSkin.value }));
     this.el.setHatStyle.addEventListener('change', () => emitPref({ hatStyle: this.el.setHatStyle.value }));
@@ -503,6 +541,8 @@ export class UIController {
 
     this.el.setBgmOn.addEventListener('change', () => emitPref({ bgmEnabled: this.el.setBgmOn.checked }));
     this.el.setRefereeVoice?.addEventListener('change', () => emitPref({ refereeVoice: this.el.setRefereeVoice.checked }));
+    this.el.setChalkWear?.addEventListener('change', () => emitPref({ chalkWear: this.el.setChalkWear.checked }));
+    this.el.setMouseStroke?.addEventListener('change', () => emitPref({ mouseStroke: this.el.setMouseStroke.checked }));
     this.el.setAutoReplay.addEventListener('change', () => emitPref({ autoReplay: this.el.setAutoReplay.checked }));
     this.el.setShowMinimap.addEventListener('change', () => emitPref({ showMinimap: this.el.setShowMinimap.checked }));
     this.el.setShowFps.addEventListener('change', () => emitPref({ showFps: this.el.setShowFps.checked }));
@@ -548,6 +588,10 @@ export class UIController {
       this.cb.onNextTarget();
       this.el.btnNextTarget.blur();
     });
+    this.el.btnHawkeye?.addEventListener('click', () => { this.cb.onToggleHawkEye?.(); this.el.btnHawkeye.blur(); });
+    this.el.btnMouseStroke?.addEventListener('click', () => { this.cb.onToggleMouseStrokeMode?.(); this.el.btnMouseStroke.blur(); });
+    this.el.btnCheerLight?.addEventListener('click', () => { this.cb.onSpectatorCheer?.('light'); this.el.btnCheerLight.blur(); });
+    this.el.btnCheerBig?.addEventListener('click', () => { this.cb.onSpectatorCheer?.('big'); this.el.btnCheerBig.blur(); });
     this.el.btnUndo.addEventListener('click', () => { this.cb.onUndo(); this.el.btnUndo.blur(); });
     this.el.btnPlaceCue.addEventListener('click', () => { this.cb.onTogglePlacing(); this.el.btnPlaceCue.blur(); });
     this.el.btnAimGuide.addEventListener('click', () => { this.cb.onCycleAimGuide(); this.el.btnAimGuide.blur(); });
@@ -743,15 +787,99 @@ export class UIController {
         this.el.controlsHint.innerHTML =
           '<span><b>左鍵拖曳 / A·D</b> 瞄準</span>' +
           '<span><b>Shift / Alt</b> 狙擊微調</span>' +
-          '<span><b>Ctrl</b> 放大</span>' +
-          '<span><b>Space</b> 出桿 (Shift+Space 慢控)</span>' +
-          '<span><b>N</b> 切球 · <b>X</b> 擦巧克 · <b>E</b> 走動</span>';
+          '<span><b>右鍵推拉 / Space</b> 出桿</span>' +
+          '<span><b>H</b> 鷹眼 · <b>X</b> 擦巧克 · <b>E</b> 走動</span>';
       }
     }
   }
 
   setFocusZoomButton(active) {
     this.el.btnFocusZoom?.classList.toggle('active', Boolean(active));
+  }
+
+  setHawkEyeButton(active) {
+    if (!this.el.btnHawkeye) return;
+    this.el.btnHawkeye.classList.toggle('active', Boolean(active));
+    this.el.btnHawkeye.textContent = active ? '🔬 鷹眼：開' : '🔬 鷹眼';
+  }
+
+  setMouseStrokeButton(active) {
+    if (!this.el.btnMouseStroke) return;
+    this.el.btnMouseStroke.classList.toggle('active', Boolean(active));
+    this.el.btnMouseStroke.textContent = active ? '🖱 推拉中' : '🖱 推拉桿';
+  }
+
+  setChalkLevelUI(pct = 100, wearEnabled = true) {
+    const val = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+    if (this.el.chalkPctPill) {
+      this.el.chalkPctPill.textContent = wearEnabled ? `${val}%` : '∞';
+    }
+    if (this.el.btnChalkRub) {
+      this.el.btnChalkRub.classList.toggle('chalk-low', Boolean(wearEnabled && val < 25));
+    }
+  }
+
+  renderPublicRooms(rooms = []) {
+    const list = Array.isArray(rooms) ? rooms : [];
+    if (this.el.publicRoomsCount) {
+      this.el.publicRoomsCount.textContent = String(list.length);
+    }
+    if (!this.el.publicRoomsList) return;
+    if (list.length === 0) {
+      this.el.publicRoomsList.innerHTML = `
+        <div class="public-empty-box">
+          <div>目前大廳還沒有公開進行中的房間，成為第一位房主吧！</div>
+          <button id="btn-create-public-from-modal" type="button" class="btn btn-primary btn-sm">＋ 立即建立公開對戰房</button>
+        </div>
+      `;
+      document.getElementById('btn-create-public-from-modal')?.addEventListener('click', () => {
+        this.el.publicRoomsModal?.classList.add('hidden');
+        if (this.el.onlinePublicCheck) this.el.onlinePublicCheck.checked = true;
+        this.el.btnCreateOnline?.click();
+      });
+      return;
+    }
+
+    this.el.publicRoomsList.innerHTML = list.map((r) => {
+      const playing = r.status === 'playing';
+      const statusHtml = playing
+        ? '<span class="room-status-pill playing">對戰中</span>'
+        : '<span class="room-status-pill">等候中</span>';
+      const tags = [
+        r.doubles ? '👥 2v2 雙打' : '1v1 / 輪流',
+        r.raceTo > 1 ? `🏆 搶 ${r.raceTo} 局` : '單局',
+        r.shotClockSec > 0 ? `🔥 ${r.shotClockSec}s 限時` : '不限時'
+      ].join(' · ');
+      const canPlay = !playing && r.playersCount < r.maxPlayers;
+      return `
+        <div class="public-room-row">
+          <div class="public-room-info">
+            <div class="public-room-title">
+              <span>${escapeHtml(r.modeName)}</span>
+              <span>#${escapeHtml(r.code)}</span>
+              ${statusHtml}
+            </div>
+            <div class="public-room-meta">房主：${escapeHtml(r.hostName)} · 選手 ${r.playersCount}/${r.maxPlayers} · 觀戰 ${r.spectatorsCount} · ${tags}</div>
+          </div>
+          <div class="public-room-actions">
+            ${canPlay ? `<button type="button" class="btn btn-primary btn-xs pub-join-btn" data-code="${escapeHtml(r.code)}" data-spec="0">加入對戰</button>` : ''}
+            <button type="button" class="btn btn-accent btn-xs pub-join-btn" data-code="${escapeHtml(r.code)}" data-spec="1">👁 進場觀戰</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    this.el.publicRoomsList.querySelectorAll('.pub-join-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.el.publicRoomsModal?.classList.add('hidden');
+        this.cb.onJoinRoom({
+          code: btn.dataset.code,
+          asSpectator: btn.dataset.spec === '1',
+          playerName: this.el.playerNameInput.value,
+          ...(this.getCustomOpts ? this.getCustomOpts() : {})
+        });
+      });
+    });
   }
 
   setQualityButton(high) {
@@ -795,6 +923,7 @@ export class UIController {
     if (!prefs) return;
     const qMode = prefs.qualityMode || (prefs.highQuality === false ? 'pro120' : 'cinema');
     this.el.setQuality.value = qMode;
+    if (this.el.setVenueTheme) this.el.setVenueTheme.value = prefs.venueTheme || 'whiskey';
     this.el.setFeltTheme.value = prefs.feltTheme;
     this.el.feltThemeSelect.value = prefs.feltTheme;
     this.el.setCueSkin.value = prefs.cueSkin;
@@ -819,6 +948,7 @@ export class UIController {
     syncSeg(this.el.swatchAccentColor, prefs.colorIndex ?? 0);
     syncSeg(this.el.segCueSkin, prefs.cueSkin);
     syncSeg(this.el.segFeltTheme, prefs.feltTheme);
+    syncSeg(this.el.segVenueTheme, prefs.venueTheme || 'whiskey');
     syncSeg(this.el.segCueballStyle, prefs.cueBallStyle || 'pro_dots');
     if (prefs.playerName && !this.el.playerNameInput.dataset.edited) {
       this.el.playerNameInput.value = prefs.playerName;
@@ -839,6 +969,8 @@ export class UIController {
 
     this.el.setBgmOn.checked = Boolean(prefs.bgmEnabled);
     if (this.el.setRefereeVoice) this.el.setRefereeVoice.checked = Boolean(prefs.refereeVoice ?? true);
+    if (this.el.setChalkWear) this.el.setChalkWear.checked = Boolean(prefs.chalkWear ?? true);
+    if (this.el.setMouseStroke) this.el.setMouseStroke.checked = Boolean(prefs.mouseStroke ?? true);
     this.el.setAutoReplay.checked = Boolean(prefs.autoReplay);
     this.el.setShowMinimap.checked = Boolean(prefs.showMinimap);
     if (this.el.setShowFps) this.el.setShowFps.checked = Boolean(prefs.showFps ?? true);
@@ -1102,11 +1234,20 @@ export class UIController {
 
     // 工具列權限與按鈕顯示
     this.el.btnUndo.classList.toggle('hidden', !room.canUndo);
+    this.el.btnHawkeye?.classList.toggle('hidden', !room.lastShotHawkEye);
     this.el.btnReplay.classList.toggle('hidden', !room.hasReplay);
     this.el.btnBackLobby.classList.toggle('hidden', !isHost || room.roomType !== 'online');
     this.el.btnConcede.classList.toggle('hidden', !match || match.phase === 'frame_over');
     this.el.btnConcede.textContent = isChallenge ? '🔄 重試' : (room.roomType === 'solo' ? '🔄 重開' : '🏳 重開');
     this.el.btnChalkToss.classList.toggle('hidden', room.roomType === 'solo' || isChallenge);
+
+    // 場邊互動鼓掌喝采條（觀戰或等待對手／AI 出桿時顯示，絕不干擾自己瞄準！）
+    const showCheerBar = Boolean(
+      match && match.phase !== 'frame_over' &&
+      !canControlTurn &&
+      room.roomType !== 'solo' && room.roomType !== 'challenge'
+    );
+    this.el.spectatorCheerBar?.classList.toggle('hidden', !showCheerBar);
 
     // 中式黑八打 8 號黑球報袋條
     const showCallPocket = Boolean(
