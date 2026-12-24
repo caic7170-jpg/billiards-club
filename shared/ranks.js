@@ -30,6 +30,7 @@ export function createEmptyCareerProfile(name = '球手 1') {
     snookerEscapes: 0,
     raceTrophies: 0,
     doublesWins: 0,
+    bestBreakSpeedKmh: 0,
     modeStats: {
       nineball:  { played: 0, wins: 0 },
       eightball: { played: 0, wins: 0 },

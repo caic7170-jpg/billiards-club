@@ -37,6 +37,8 @@ const DEFAULT_PREFS = {
   feltTheme: 'default',
   cueSkin: 'classic',
   hatStyle: 'fedora',
+  bodyType: 'male',
+  cueBallStyle: 'pro_dots',
   colorIndex: 0,
   aimGuide: 'full',
   mouseSens: 1.0,
@@ -206,6 +208,11 @@ const ui = new UIController({
       if (!res?.ok) ui.showHomeError(res?.error || '加入房間失敗');
     });
   },
+  onHomeModePreview(modeId) {
+    if (!roomState) {
+      scene3d.buildTable(modeId);
+    }
+  },
   onOpenCareer() {
     ui.updateCareerUI(careerProfile, latestLeaderboard);
     if (socket.connected) {
@@ -233,6 +240,7 @@ const ui = new UIController({
       aimGuide: prefs.aimGuide || 'full',
       cueSkin: prefs.cueSkin,
       hatStyle: prefs.hatStyle,
+      bodyType: prefs.bodyType || 'male',
       colorIndex: prefs.colorIndex,
       rankBadge: `${rank.tier.icon} ${rank.tier.name}`
     }, (res) => {
@@ -460,6 +468,12 @@ function applyAllPrefs(syncAppearance = false) {
   scene3d.setQualityMode(qMode);
   scene3d.setFeltTheme(prefs.feltTheme);
   scene3d.setCueSkin(prefs.cueSkin);
+  scene3d.setCueBallStyle(prefs.cueBallStyle || 'pro_dots');
+  scene3d.setShowcaseAvatar({
+    bodyType: prefs.bodyType || 'male',
+    hatStyle: prefs.hatStyle || 'fedora',
+    colorIndex: prefs.colorIndex ?? 0
+  });
   sound.setSfxVolume((prefs.sfxVolume ?? 90) / 100);
   sound.setBgmVolume((prefs.bgmVolume ?? 65) / 100);
   sound.setRefereeVoice(prefs.refereeVoice ?? true);
@@ -477,6 +491,7 @@ function applyAllPrefs(syncAppearance = false) {
       socket.emit('update_appearance', {
         cueSkin: prefs.cueSkin,
         hatStyle: prefs.hatStyle,
+        bodyType: prefs.bodyType || 'male',
         colorIndex: prefs.colorIndex
       });
     }
@@ -485,7 +500,7 @@ function applyAllPrefs(syncAppearance = false) {
 }
 
 function applyPrefsPatch(patch) {
-  const appearanceChanged = ('cueSkin' in patch) || ('hatStyle' in patch) || ('colorIndex' in patch);
+  const appearanceChanged = ('cueSkin' in patch) || ('hatStyle' in patch) || ('colorIndex' in patch) || ('bodyType' in patch);
   prefs = { ...prefs, ...patch };
   savePrefs();
   applyAllPrefs(appearanceChanged);
@@ -565,7 +580,7 @@ socket.on('room_state', (room) => {
       scene3d.setCueSkin(shooterMember.cueSkin);
     }
 
-    // 播放回合結算音效、現場裁判語音播報＆酒館觀眾掌聲、特技徽章！
+    // 播放回合結算音效與俱樂部現場觀眾反應（聲音掌聲＋4 位 3D 觀眾舉手鼓掌歡呼；徹底無語音廣播與進球干擾彈窗！）
     if (room.match.shotCount !== prevShotCount || room.match.phase !== prevPhase) {
       if (room.match.phase === 'frame_over' && prevPhase !== 'frame_over') {
         const isChamp = Boolean(room.match.isSeriesOver && (room.series?.raceTo || 1) > 1);
@@ -573,31 +588,24 @@ socket.on('room_state', (room) => {
         const isChFailed = room.match.challenge?.result === 'failed';
         if (isChFailed) {
           sound.playFoulTone();
-          sound.speakReferee('挑戰失敗，再試一次！');
+          sound.playAudienceReaction('ooh');
+          scene3d.triggerAudienceCheer('ooh');
         } else if (isChamp || isChCleared) {
           sound.playChallengeClear();
-          sound.playAudienceApplause(true);
-          sound.speakReferee(isChamp ? `恭喜 ${room.series.championName} 奪得錦標賽總冠軍！` : '關卡完美通關，太精彩了！');
+          sound.playAudienceReaction('big');
+          scene3d.triggerAudienceCheer('big');
         } else {
           sound.playWinFanfare();
-          sound.playAudienceApplause(true);
-          const winP = room.match.players.find(p => p.id === room.match.winnerId);
-          if (winP) sound.speakReferee(`${winP.name} 拿下本局！`);
+          sound.playAudienceReaction('big');
+          scene3d.triggerAudienceCheer('big');
         }
       } else if (room.match.lastEventType === 'foul' && prevEventType !== 'foul') {
         sound.playFoulTone();
-        if (room.match.lastEvent?.includes('超時')) sound.speakReferee('超時犯規！');
-        else if (room.match.modeId.startsWith('snooker')) sound.speakReferee('犯規！');
-      }
-      if (room.match.shotCount !== prevShotCount && room.match.lastShotBadge) {
-        ui.showShotBadge(room.match.lastShotBadge);
-        const bTxt = room.match.lastShotBadge.text || '';
-        if (bTxt.includes('破百') || bTxt.includes('黃金開球') || bTxt.includes('跳球') || bTxt.includes('翻袋')) {
-          sound.playAudienceApplause(true);
-          sound.speakReferee(bTxt.replace(/[^\u4e00-\u9fa5a-zA-Z0-9！! ]/g, ''));
-        } else if (bTxt.includes('破 50') || bTxt.includes('連進')) {
-          sound.playAudienceApplause(false);
-        }
+        sound.playAudienceReaction('ooh');
+        scene3d.triggerAudienceCheer('ooh');
+      } else if (room.match.shotCount !== prevShotCount && room.match.lastShotAudience) {
+        sound.playAudienceReaction(room.match.lastShotAudience);
+        scene3d.triggerAudienceCheer(room.match.lastShotAudience);
       }
     }
 
@@ -678,13 +686,20 @@ socket.on('avatar_sync', (pose) => {
   scene3d.applyRemoteAvatarPose(pose);
 });
 
-socket.on('shot_fired', ({ shooterId, angle, power, spinY = 0, elevation = 0 }) => {
+socket.on('shot_fired', ({ shooterId, angle, power, spinY = 0, elevation = 0, breakSpeedKmh = 0 }) => {
   if (roomState?.match) {
     roomState.match.phase = 'simulating';
   }
   focusZoomToggled = false;
   ui.setFocusZoomButton(false);
   sound.playCueStrike(power);
+  if (breakSpeedKmh > 0) {
+    ui.showBreakSpeed(breakSpeedKmh);
+    if (shooterId === mySocketId && careerProfile && breakSpeedKmh > (careerProfile.bestBreakSpeedKmh || 0)) {
+      careerProfile.bestBreakSpeedKmh = breakSpeedKmh;
+      saveCareerAndSync();
+    }
+  }
   scene3d.triggerCueStrike(angle, power, shooterId, elevation, spinY);
   ui.renderRoom(roomState, mySocketId, canControlCurrentTurn());
 });
@@ -1381,25 +1396,27 @@ function animate(now) {
     scene3d.setFocusZoom(false);
   }
 
-  // 在首頁或大廳背景時讓鏡頭緩慢優雅環繞球桌
+  // 在首頁時啟動 3A 沉浸展示舞台（左 40% 毛玻璃選單 ＋ 右 60% 即時 3D 紳士與球桌！）；在大廳背景緩慢環繞
   if (!roomState || roomState.status !== 'playing') {
-    scene3d.setCameraMode('orbit');
-    scene3d.orbitYaw += dt * 0.14;
-    scene3d.orbitPitch = 0.56;
+    if (!roomState) {
+      scene3d.setCameraMode('home_showcase');
+    } else {
+      scene3d.setCameraMode('orbit');
+      scene3d.orbitYaw += dt * 0.14;
+      scene3d.orbitPitch = 0.56;
+    }
     scene3d.setRenderState({
       phase: 'lobby',
       showCue: false,
       isPlacing: false,
-      avatarContext: roomState
-        ? {
-            viewerId: mySocketId,
-            shooterId: null,
-            phase: 'lobby',
-            shooterAimAngle: 0,
-            shooterInWalkMode: false,
-            local2pMode: false
-          }
-        : null
+      avatarContext: {
+        viewerId: mySocketId,
+        shooterId: null,
+        phase: 'lobby',
+        shooterAimAngle: 0,
+        shooterInWalkMode: false,
+        local2pMode: false
+      }
     });
   } else if (roomState.match) {
     const myTurn = canControlCurrentTurn();

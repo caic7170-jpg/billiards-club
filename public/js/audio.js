@@ -666,55 +666,93 @@ export class SoundEngine {
   }
 
   /**
-   * 🎙 俱樂部現場觀眾熱烈掌聲與歡呼（單桿破 50／破百／跳球翻袋神球／奪冠時觸發！）
+   * 👏 俱樂部現場觀眾分層聲效反應（light 輕掌聲 / big 熱烈歡呼掌聲 / ooh 惋惜嘆氣；徹底零人聲機器人廣播！）
    */
-  playAudienceApplause(big = false) {
+  playAudienceReaction(kind = 'light') {
     if (!this.refereeVoiceEnabled) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const totalClaps = big ? 28 : 14;
-    const spreadSec = big ? 1.65 : 0.95;
+
+    if (kind === 'ooh') {
+      // 差點進袋或犯規時，全場觀眾低沉柔和的「喔～」惋惜聲（雙共振峰暖聲模擬）
+      const freqs = [245, 310];
+      for (const f of freqs) {
+        const osc = ctx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(f, now);
+        osc.frequency.exponentialRampToValueAtTime(f * 0.76, now + 0.58);
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(520, now);
+        bp.Q.setValueAtTime(2.4, now);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.045, now + 0.14);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
+        osc.connect(bp).connect(g).connect(this.sfxBus || ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.65);
+      }
+      return;
+    }
+
+    const big = kind === 'big';
+    const totalClaps = big ? 34 : 14;
+    const spreadSec = big ? 1.85 : 0.95;
 
     for (let i = 0; i < totalClaps; i++) {
       const t = now + Math.random() * spreadSec;
-      const dur = 0.055 + Math.random() * 0.035;
+      const dur = 0.052 + Math.random() * 0.036;
       const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
       const d = buf.getChannelData(0);
       for (let j = 0; j < d.length; j++) {
-        d[j] = (Math.random() * 2 - 1) * Math.exp(-j / (ctx.sampleRate * 0.012));
+        d[j] = (Math.random() * 2 - 1) * Math.exp(-j / (ctx.sampleRate * 0.011));
       }
       const src = ctx.createBufferSource();
       src.buffer = buf;
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(1150 + Math.random() * 1450, t);
-      bp.Q.setValueAtTime(1.1, t);
+      bp.frequency.setValueAtTime(1100 + Math.random() * 1500, t);
+      bp.Q.setValueAtTime(1.15, t);
       const g = ctx.createGain();
       const env = Math.sin(((t - now) / Math.max(0.1, spreadSec)) * Math.PI);
-      g.gain.setValueAtTime((big ? 0.14 : 0.09) * (0.45 + 0.55 * env), t);
+      g.gain.setValueAtTime((big ? 0.15 : 0.085) * (0.45 + 0.55 * env), t);
       g.gain.exponentialRampToValueAtTime(0.001, t + dur);
       src.connect(bp).connect(g).connect(this.sfxBus || ctx.destination);
       src.start(t);
     }
+
+    // 精彩神球／奪冠時加上柔和溫暖的觀眾歡呼聲浪
+    if (big) {
+      const dur = 1.45;
+      const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) {
+        const u = i / d.length;
+        const env = Math.sin(u * Math.PI);
+        d[i] = (Math.random() * 2 - 1) * env;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(840, now);
+      bp.frequency.linearRampToValueAtTime(1120, now + 0.6);
+      bp.frequency.linearRampToValueAtTime(720, now + dur);
+      bp.Q.setValueAtTime(1.6, now);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.075, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      src.connect(bp).connect(g).connect(this.sfxBus || ctx.destination);
+      src.start(now);
+    }
   }
 
-  /**
-   * 🎙 現場職業賽事裁判語音播報（Web Speech API 合成，零外連音檔，設定頁可自由開關！）
-   */
-  speakReferee(text) {
-    if (this.muted || !this.refereeVoiceEnabled) return;
-    if (typeof window === 'undefined' || !window.speechSynthesis) return;
-    const clean = String(text || '').trim();
-    if (!clean) return;
-    try {
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(clean);
-      u.lang = 'zh-TW';
-      u.rate = 1.06;
-      u.pitch = 0.94;
-      u.volume = Math.max(0.15, Math.min(1, this.sfxVolume));
-      window.speechSynthesis.speak(u);
-    } catch { /* ignore unsupported browsers */ }
+  playAudienceApplause(big = false) {
+    this.playAudienceReaction(big ? 'big' : 'light');
   }
+
+  // 依玩家需求關閉進球語音廣播，保留純粹酒館觀眾現場掌聲與歡呼！
+  speakReferee() {}
 }

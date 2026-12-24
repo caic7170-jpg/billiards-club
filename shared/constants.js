@@ -218,13 +218,25 @@ export const CUE_SKINS = {
     inlayColor: '#c9973e',
     ferruleColor: '#d4a64a',
     metalness: 0.18
+  },
+  gold_legend: {
+    id: 'gold_legend',
+    name: '👑 24K 純金鑲鑽傳奇桿',
+    shaftColor: '#f3dfb0',
+    buttColor: '#23170b',
+    wrapColor: '#1a120a',
+    inlayColor: '#ffd740',
+    ferruleColor: '#fffbeb',
+    metalness: 0.72,
+    unlockRank: 'master'
   }
 };
 
 export const HAT_STYLES = {
-  fedora:  { id: 'fedora',  name: '紳士禮帽' },
-  tophat:  { id: 'tophat',  name: '英倫高筒帽' },
-  flatcap: { id: 'flatcap', name: '復古鴨舌帽' }
+  fedora:      { id: 'fedora',      name: '紳士禮帽' },
+  tophat:      { id: 'tophat',      name: '英倫高筒帽' },
+  flatcap:     { id: 'flatcap',     name: '復古鴨舌帽' },
+  gold_tophat: { id: 'gold_tophat', name: '👑 金邊傳奇高帽', unlockRank: 'apex' }
 };
 
 export const POCKET_LABELS = {

@@ -9,8 +9,12 @@ export class UIController {
   constructor(callbacks) {
     this.cb = callbacks;
     this.el = {
-      // 大廳畫面
+      // 大廳畫面（3A 左側毛玻璃選單＋衣櫃分頁＋發光膠囊）
       homeOverlay: document.getElementById('home-overlay'),
+      tabHomePlay: document.getElementById('tab-home-play'),
+      tabHomeWardrobe: document.getElementById('tab-home-wardrobe'),
+      paneHomePlay: document.getElementById('pane-home-play'),
+      paneHomeWardrobe: document.getElementById('pane-home-wardrobe'),
       playerNameInput: document.getElementById('player-name-input'),
       player2NameInput: document.getElementById('player2-name-input'),
       player2Row: document.getElementById('player2-row'),
@@ -23,6 +27,17 @@ export class UIController {
       raceToSelect: document.getElementById('race-to-select'),
       shotClockSelect: document.getElementById('shot-clock-select'),
       doublesSelect: document.getElementById('doubles-select'),
+      segRaceTo: document.getElementById('seg-race-to'),
+      segShotClock: document.getElementById('seg-shot-clock'),
+      segDoubles: document.getElementById('seg-doubles'),
+      segAimGuide: document.getElementById('seg-aim-guide'),
+      segBodyType: document.getElementById('seg-body-type'),
+      segHatStyle: document.getElementById('seg-hat-style'),
+      swatchAccentColor: document.getElementById('swatch-accent-color'),
+      segCueSkin: document.getElementById('seg-cue-skin'),
+      segFeltTheme: document.getElementById('seg-felt-theme'),
+      segCueballStyle: document.getElementById('seg-cueball-style'),
+      breakSpeedBadge: document.getElementById('break-speed-badge'),
       callPocketCheck: document.getElementById('call-pocket-check'),
       btnHomeCareer: document.getElementById('btn-home-career'),
       btnHomeChallenges: document.getElementById('btn-home-challenges'),
@@ -197,9 +212,11 @@ export class UIController {
     };
 
     this.selectedMode = 'nineball';
+    this.selectedBodyType = 'male';
     this.selectedChallengeCat = 'all';
     this.latestCareer = null;
     this.latestLeaderboard = [];
+    this.breakSpeedTimer = null;
     this.spinX = 0;
     this.spinY = 0;
     this.toastTimer = null;
@@ -209,14 +226,55 @@ export class UIController {
   }
 
   bindEvents() {
-    // 模式卡片選擇
+    // 3A 首頁左側分頁（開局對戰 ↔ 紳士衣櫃即時 3D 換裝）
+    this.el.tabHomePlay?.addEventListener('click', () => {
+      this.el.tabHomePlay.classList.add('active');
+      this.el.tabHomeWardrobe?.classList.remove('active');
+      this.el.paneHomePlay?.classList.remove('hidden');
+      this.el.paneHomeWardrobe?.classList.add('hidden');
+    });
+    this.el.tabHomeWardrobe?.addEventListener('click', () => {
+      this.el.tabHomeWardrobe.classList.add('active');
+      this.el.tabHomePlay?.classList.remove('active');
+      this.el.paneHomeWardrobe?.classList.remove('hidden');
+      this.el.paneHomePlay?.classList.add('hidden');
+    });
+
+    // 模式卡片選擇（點擊同時即時切換右側 3D 實景球桌！）
     this.el.modeCards.forEach((card) => {
       card.addEventListener('click', () => {
         this.el.modeCards.forEach(c => c.classList.remove('active'));
         card.classList.add('active');
         this.selectedMode = card.dataset.mode;
+        this.cb.onHomeModePreview?.(this.selectedMode);
       });
     });
+
+    // 綁定質感發光膠囊選擇器（同步隱藏 select ＋ 立即更新右側 3D 實景！）
+    const bindSeg = (container, selectEl, onVal) => {
+      if (!container) return;
+      container.querySelectorAll('button[data-val]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const val = btn.dataset.val;
+          container.querySelectorAll('button[data-val]').forEach(b => b.classList.toggle('active', b === btn));
+          if (selectEl) selectEl.value = val;
+          onVal?.(val);
+        });
+      });
+    };
+    bindSeg(this.el.segRaceTo, this.el.raceToSelect);
+    bindSeg(this.el.segShotClock, this.el.shotClockSelect);
+    bindSeg(this.el.segDoubles, this.el.doublesSelect);
+    bindSeg(this.el.segAimGuide, this.el.aimGuideSelect, (v) => this.cb.onUpdatePref?.({ aimGuide: v }));
+    bindSeg(this.el.segBodyType, null, (v) => {
+      this.selectedBodyType = v;
+      this.cb.onUpdatePref?.({ bodyType: v });
+    });
+    bindSeg(this.el.segHatStyle, this.el.hatStyleSelect, (v) => this.cb.onUpdatePref?.({ hatStyle: v }));
+    bindSeg(this.el.swatchAccentColor, this.el.accentColorSelect, (v) => this.cb.onUpdatePref?.({ colorIndex: Number(v) || 0 }));
+    bindSeg(this.el.segCueSkin, this.el.cueSkinSelect, (v) => this.cb.onUpdatePref?.({ cueSkin: v }));
+    bindSeg(this.el.segFeltTheme, this.el.feltThemeSelect, (v) => this.cb.onUpdatePref?.({ feltTheme: v }));
+    bindSeg(this.el.segCueballStyle, null, (v) => this.cb.onUpdatePref?.({ cueBallStyle: v }));
 
     this.el.feltThemeSelect.addEventListener('change', () => {
       this.cb.onFeltThemeChange(this.el.feltThemeSelect.value);
@@ -228,6 +286,7 @@ export class UIController {
     const getCustomOpts = () => ({
       cueSkin: this.el.cueSkinSelect.value,
       hatStyle: this.el.hatStyleSelect.value,
+      bodyType: this.selectedBodyType || 'male',
       colorIndex: Number(this.el.accentColorSelect.value) || 0,
       callPocket8: this.el.callPocketCheck.checked,
       raceTo: Number(this.el.raceToSelect?.value) || 1,
@@ -738,6 +797,19 @@ export class UIController {
     this.el.accentColorSelect.value = String(prefs.colorIndex ?? 0);
     this.el.setAimGuide.value = prefs.aimGuide;
     this.el.aimGuideSelect.value = prefs.aimGuide;
+    this.selectedBodyType = prefs.bodyType === 'female' ? 'female' : 'male';
+
+    // 同步首頁發光膠囊與色票選中態
+    const syncSeg = (container, val) => {
+      container?.querySelectorAll('button[data-val]').forEach(b => b.classList.toggle('active', b.dataset.val === String(val)));
+    };
+    syncSeg(this.el.segAimGuide, prefs.aimGuide);
+    syncSeg(this.el.segBodyType, this.selectedBodyType);
+    syncSeg(this.el.segHatStyle, prefs.hatStyle);
+    syncSeg(this.el.swatchAccentColor, prefs.colorIndex ?? 0);
+    syncSeg(this.el.segCueSkin, prefs.cueSkin);
+    syncSeg(this.el.segFeltTheme, prefs.feltTheme);
+    syncSeg(this.el.segCueballStyle, prefs.cueBallStyle || 'pro_dots');
     if (prefs.playerName && !this.el.playerNameInput.dataset.edited) {
       this.el.playerNameInput.value = prefs.playerName;
     }
@@ -877,6 +949,16 @@ export class UIController {
   showHomeError(msg) {
     this.el.homeError.textContent = msg || '';
     this.el.homeError.classList.toggle('hidden', !msg);
+  }
+
+  showBreakSpeed(kmh) {
+    if (!this.el.breakSpeedBadge || !kmh) return;
+    this.el.breakSpeedBadge.textContent = `⚡ 開球測速：${Number(kmh).toFixed(1)} km/h`;
+    this.el.breakSpeedBadge.classList.remove('hidden');
+    clearTimeout(this.breakSpeedTimer);
+    this.breakSpeedTimer = setTimeout(() => {
+      this.el.breakSpeedBadge.classList.add('hidden');
+    }, 3400);
   }
 
   showToast(msg) {
@@ -1277,7 +1359,7 @@ export class UIController {
           <div class="kpi-box"><span>生涯總進球率</span><strong>${acc}%</strong><small>${career.totalPots} / ${career.totalShots} 桿 · 最高連進 ${career.bestStreak}</small></div>
           <div class="kpi-box gold"><span>司諾克單桿殿堂</span><strong>${career.bestSnookerBreak} 分</strong><small>破百 ${career.centuryBreaks} 次 · 147 滿分 ${career.max147Count} 次</small></div>
           <div class="kpi-box"><span>一桿清台 / 錦標賽</span><strong>${career.clearTables} 次清台</strong><small>奪冠 ${career.raceTrophies} 座 · 雙打 ${career.doublesWins} 勝</small></div>
-          <div class="kpi-box"><span>特技神球紀錄</span><strong>⚡${career.bankShots} 翻 · 🚀${career.jumpShots} 跳</strong><small>🌀 ${career.masseShots} 弧線 · 🎯 ${career.snookerEscapes} 解球</small></div>
+          <div class="kpi-box"><span>特技神球＆最快開球</span><strong>⚡${career.bankShots} 翻 · 🚀${career.jumpShots} 跳</strong><small>最快開球 ${career.bestBreakSpeedKmh ? `${career.bestBreakSpeedKmh} km/h` : '--'} · 🌀${career.masseShots} 弧線</small></div>
           <div class="kpi-box accent"><span>殘局特技挑戰</span><strong>${chCleared} / ${CHALLENGES.length} 關</strong><small>完成每關 +40 段位積分</small></div>
         </div>
 

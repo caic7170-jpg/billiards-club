@@ -19,179 +19,213 @@
   <div id="canvas-container"></div>
 
   <!-- =========================================================
-       首頁大廳：選擇模式、線上開房／加入、單人練習與本機雙人
+       3A 電影級沉浸首頁：左 40% 暗金磨砂玻璃選單 ＋ 右 60% 即時 3D 球桌與西裝紳士舞台！
        ========================================================= -->
-  <div id="home-overlay" class="overlay-backdrop">
-    <div class="glass-card home-card">
-      <div class="brand-header">
-        <div class="brand-top-row">
-          <div class="brand-badge">🎱 PURE BILLIARDS CLUB</div>
-          <div class="brand-actions">
-            <button id="btn-home-career" class="tool-btn gold-pill" type="button" title="查看生涯勝率、147 殿堂、段位徽章與俱樂部排行">🏆 生涯與排行</button>
-            <button id="btn-home-challenges" class="tool-btn accent" type="button" title="挑戰 18 關經典殘局與特技球關卡">🎯 殘局挑戰 (18關)</button>
-            <button id="btn-home-settings" class="tool-btn" type="button" title="開啟畫質、靈敏度與音效設定">⚙️ 設定</button>
-          </div>
-        </div>
-        <h1>3D 多人撞球俱樂部</h1>
-        <p class="subtitle">美式九號球 · 中式黑八 · 司諾克 · 2v2 雙打 · 多局搶勝 · 18 關特技挑戰</p>
+  <div id="home-overlay" class="home-stage-overlay">
+    <!-- 頂部透明漂浮榮譽列 -->
+    <header class="stage-topbar">
+      <div class="stage-brand">
+        <span class="brand-badge">🎱 PURE BILLIARDS CLUB</span>
+        <span class="stage-title">3D 多人撞球俱樂部</span>
+      </div>
+      <div class="brand-actions">
+        <button id="btn-home-career" class="tool-btn gold-pill" type="button" title="查看生涯勝率、147 殿堂、段位徽章與俱樂部排行">🥉 業餘新手 · 生涯</button>
+        <button id="btn-home-challenges" class="tool-btn accent" type="button" title="挑戰 18 關經典殘局與特技球關卡">🎯 殘局挑戰 (18關)</button>
+        <button id="btn-home-settings" class="tool-btn" type="button" title="開啟畫質、靈敏度與音效設定">⚙️ 設定</button>
+      </div>
+    </header>
+
+    <!-- 左側精煉暗金玻璃側欄（右側 60% 完全敞開展示即時 3D 紳士與球桌！） -->
+    <aside class="home-dock glass-card">
+      <div class="home-dock-tabs">
+        <button id="tab-home-play" class="dock-tab active" type="button">🎱 開局對戰</button>
+        <button id="tab-home-wardrobe" class="dock-tab" type="button">👔 紳士衣櫃與球具</button>
       </div>
 
-      <div class="home-grid">
-        <!-- 左欄：暱稱與模式選擇 -->
-        <div class="home-section">
-          <div class="field-row">
-            <label for="player-name-input">你的暱稱</label>
-            <input id="player-name-input" type="text" maxlength="14" placeholder="例如：阿明" value="球手 1" />
-          </div>
-
-          <div class="section-label">選擇球類模式</div>
-          <div class="mode-grid">
-            <button type="button" class="mode-card active" data-mode="nineball">
-              <div class="mode-title">🟡 美式九號球</div>
-              <div class="mode-sub">1–9 依序打 · 支援 2–6 人輪流</div>
-            </button>
-            <button type="button" class="mode-card" data-mode="eightball">
-              <div class="mode-title">🎱 中式黑八</div>
-              <div class="mode-sub">窄袋口球桌 · 全色/花色擂台戰</div>
-            </button>
-            <button type="button" class="mode-card" data-mode="snooker6">
-              <div class="mode-title">🔴 司諾克（6 紅球）</div>
-              <div class="mode-sub">快節奏紅彩計分 · D 區開球</div>
-            </button>
-            <button type="button" class="mode-card" data-mode="snooker15">
-              <div class="mode-title">🏆 司諾克（15 紅球）</div>
-              <div class="mode-sub">12 呎標準大桌 · 完整清彩規則</div>
-            </button>
-          </div>
-
-          <div class="field-row compact">
-            <label for="aim-guide-select">瞄準輔助線</label>
-            <select id="aim-guide-select">
-              <option value="full" selected>完整輔助線（含幽靈球與分離角）</option>
-              <option value="short">短輔助線（進階手感）</option>
-              <option value="off">關閉輔助線（職業擬真）</option>
-            </select>
-          </div>
-
-          <div class="field-row compact">
-            <label for="felt-theme-select">球桌絨布質感配色</label>
-            <select id="felt-theme-select">
-              <option value="default" selected>依模式經典賽台色（藍／綠）</option>
-              <option value="crimson">🍷 酒館深紅絨（暗黑奢華）</option>
-              <option value="emerald">🍀 皇家祖母綠</option>
-              <option value="blue">💎 大師賽事藍</option>
-              <option value="obsidian">🖤 午夜黑金絨</option>
-            </select>
-          </div>
-
-          <div class="custom-row">
-            <div class="field-row compact">
-              <label for="cue-skin-select">球桿工藝皮膚</label>
-              <select id="cue-skin-select">
-                <option value="classic" selected>經典硬楓黑檀桿</option>
-                <option value="carbon">⚡ 黑科技碳纖維桿</option>
-                <option value="royal">👑 黑檀鑲金王冠桿</option>
-                <option value="snooker">🎯 英式梣木手工桿</option>
-              </select>
-            </div>
-            <div class="field-row compact">
-              <label for="hat-style-select">紳士帽款</label>
-              <select id="hat-style-select">
-                <option value="fedora" selected>🎩 紳士禮帽</option>
-                <option value="tophat">👑 英倫高筒帽</option>
-                <option value="flatcap">🧢 復古鴨舌帽</option>
-              </select>
-            </div>
-            <div class="field-row compact">
-              <label for="accent-color-select">帽帶／領帶色</label>
-              <select id="accent-color-select">
-                <option value="0" selected>寶石藍</option>
-                <option value="1">酒館紅</option>
-                <option value="2">祖母綠</option>
-                <option value="3">皇家紫</option>
-                <option value="4">琥珀橘</option>
-                <option value="5">孔雀青</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="custom-row">
-            <div class="field-row compact">
-              <label for="race-to-select">🏆 賽制局數</label>
-              <select id="race-to-select">
-                <option value="1" selected>單局決勝</option>
-                <option value="3">搶 3 局錦標賽</option>
-                <option value="5">搶 5 局大師賽</option>
-                <option value="7">搶 7 局世錦賽</option>
-              </select>
-            </div>
-            <div class="field-row compact">
-              <label for="shot-clock-select">🔥 限時出桿</label>
-              <select id="shot-clock-select">
-                <option value="0" selected>無限制</option>
-                <option value="30">30 秒 (+加時)</option>
-                <option value="45">45 秒 (+加時)</option>
-              </select>
-            </div>
-            <div class="field-row compact">
-              <label for="doubles-select">👥 對戰編制</label>
-              <select id="doubles-select">
-                <option value="0" selected>標準單打／輪流</option>
-                <option value="1">2v2 雙打輪流制</option>
-              </select>
-            </div>
-          </div>
-
-          <label class="check-row">
-            <input id="call-pocket-check" type="checkbox" checked />
-            <span>中式黑八啟用「打黑八指定報袋（Call Pocket）」職業規則</span>
-          </label>
+      <!-- 分頁一：開局對戰 -->
+      <div id="pane-home-play" class="dock-pane">
+        <div class="field-row compact-inline">
+          <label for="player-name-input">暱稱</label>
+          <input id="player-name-input" type="text" maxlength="14" placeholder="例如：阿明" value="球手 1" />
         </div>
 
-        <!-- 右欄：開房／加入房間／練習 -->
-        <div class="home-section action-col">
-          <div class="action-box">
-            <h3>🌐 與朋友線上連線</h3>
-            <button id="btn-create-online" class="btn btn-primary btn-lg">建立連線房間</button>
-
-            <div class="divider"><span>或輸入好友房號加入</span></div>
-            <div class="join-row">
-              <input id="join-code-input" type="text" maxlength="6" placeholder="輸入 4 碼房號" />
-              <button id="btn-join-room" class="btn btn-accent">加入</button>
-            </div>
-          </div>
-
-          <div class="action-box secondary">
-            <h3>🤖 單人挑戰 AI 電腦</h3>
-            <div class="ai-row">
-              <select id="ai-level-select" title="選擇電腦難度">
-                <option value="amateur">業餘（新手熱身）</option>
-                <option value="pro" selected>職業（進階切磋）</option>
-                <option value="master">大師（物理走位與防守）</option>
-                <option value="apex">👑 世界之巔（職業球王）</option>
-              </select>
-              <button id="btn-start-ai" class="btn btn-primary">開始對戰</button>
-            </div>
-          </div>
-
-          <div class="action-box secondary">
-            <h3>🎯 練習・殘局特技・本機對戰</h3>
-            <div class="solo-btns">
-              <div class="btn-pair">
-                <button id="btn-start-solo" class="btn btn-ghost">單人自由練習</button>
-                <button id="btn-open-challenges-card" class="btn btn-accent">🎯 18 關殘局挑戰</button>
-              </div>
-              <div id="player2-row" class="local2p-group">
-                <input id="player2-name-input" type="text" maxlength="14" placeholder="玩家 2 暱稱" value="球手 2" />
-                <button id="btn-start-local2p" class="btn btn-ghost">本機輪流對戰</button>
-              </div>
-            </div>
-          </div>
-
-          <div id="home-error" class="error-banner hidden"></div>
+        <div class="mode-grid compact-modes">
+          <button type="button" class="mode-card active" data-mode="nineball">
+            <div class="mode-title">🟡 美式九號球</div>
+            <div class="mode-sub">1–9 依序打 · Push-Out</div>
+          </button>
+          <button type="button" class="mode-card" data-mode="eightball">
+            <div class="mode-title">🎱 中式黑八</div>
+            <div class="mode-sub">窄袋報袋 · 擂台輪換</div>
+          </button>
+          <button type="button" class="mode-card" data-mode="snooker6">
+            <div class="mode-title">🔴 司諾克 6 紅</div>
+            <div class="mode-sub">快節奏紅彩清台</div>
+          </button>
+          <button type="button" class="mode-card" data-mode="snooker15">
+            <div class="mode-title">🏆 司諾克 15 紅</div>
+            <div class="mode-sub">12 呎標準大桌</div>
+          </button>
         </div>
+
+        <!-- 質感膠囊賽制設定（全面淘汰生硬瀏覽器下拉框！） -->
+        <div class="pill-config-stack">
+          <div class="pill-config-row">
+            <span class="cfg-lbl">🏆 賽制</span>
+            <div class="pill-seg" id="seg-race-to">
+              <button type="button" class="seg-btn active" data-val="1">單局</button>
+              <button type="button" class="seg-btn" data-val="3">搶 3</button>
+              <button type="button" class="seg-btn" data-val="5">搶 5</button>
+              <button type="button" class="seg-btn" data-val="7">搶 7</button>
+            </div>
+          </div>
+          <div class="pill-config-row">
+            <span class="cfg-lbl">🔥 限時</span>
+            <div class="pill-seg" id="seg-shot-clock">
+              <button type="button" class="seg-btn active" data-val="0">不限</button>
+              <button type="button" class="seg-btn" data-val="30">30 秒</button>
+              <button type="button" class="seg-btn" data-val="45">45 秒</button>
+            </div>
+          </div>
+          <div class="pill-config-row">
+            <span class="cfg-lbl">👥 編制</span>
+            <div class="pill-seg" id="seg-doubles">
+              <button type="button" class="seg-btn active" data-val="0">標準對戰</button>
+              <button type="button" class="seg-btn" data-val="1">2v2 雙打輪流</button>
+            </div>
+          </div>
+          <div class="pill-config-row">
+            <span class="cfg-lbl">🎯 輔助</span>
+            <div class="pill-seg" id="seg-aim-guide">
+              <button type="button" class="seg-btn active" data-val="full">完整</button>
+              <button type="button" class="seg-btn" data-val="short">短線</button>
+              <button type="button" class="seg-btn" data-val="off">關閉</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 隱藏兼容 select（確保現有自動化腳本與設定同步 100% 互通！） -->
+        <div class="sr-hidden">
+          <select id="aim-guide-select"><option value="full" selected>full</option><option value="short">short</option><option value="off">off</option></select>
+          <select id="felt-theme-select"><option value="default" selected>default</option><option value="crimson">crimson</option><option value="emerald">emerald</option><option value="blue">blue</option><option value="obsidian">obsidian</option></select>
+          <select id="cue-skin-select"><option value="classic" selected>classic</option><option value="carbon">carbon</option><option value="royal">royal</option><option value="snooker">snooker</option><option value="gold_legend">gold_legend</option></select>
+          <select id="hat-style-select"><option value="fedora" selected>fedora</option><option value="tophat">tophat</option><option value="flatcap">flatcap</option><option value="gold_tophat">gold_tophat</option></select>
+          <select id="accent-color-select"><option value="0" selected>0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select>
+          <select id="race-to-select"><option value="1" selected>1</option><option value="3">3</option><option value="5">5</option><option value="7">7</option></select>
+          <select id="shot-clock-select"><option value="0" selected>0</option><option value="30">30</option><option value="45">45</option></select>
+          <select id="doubles-select"><option value="0" selected>0</option><option value="1">1</option></select>
+        </div>
+
+        <!-- 線上連線 -->
+        <div class="dock-box">
+          <button id="btn-create-online" class="btn btn-primary btn-lg full-w">🌐 建立線上連線房間</button>
+          <div class="join-row" style="margin-top:8px;">
+            <input id="join-code-input" type="text" maxlength="6" placeholder="輸入好友 4 碼房號" />
+            <button id="btn-join-room" class="btn btn-accent">加入</button>
+          </div>
+        </div>
+
+        <!-- AI 對戰 -->
+        <div class="dock-box">
+          <div class="ai-row">
+            <select id="ai-level-select" title="選擇電腦難度">
+              <option value="amateur">🤖 AI · 業餘熱身</option>
+              <option value="pro" selected>🤖 AI · 職業切磋</option>
+              <option value="master">🤖 AI · 大師防守</option>
+              <option value="apex">👑 AI · 世界之巔</option>
+            </select>
+            <button id="btn-start-ai" class="btn btn-primary">開始對戰</button>
+          </div>
+        </div>
+
+        <!-- 單人 / 18 關殘局 / 本機 -->
+        <div class="dock-box">
+          <div class="btn-pair">
+            <button id="btn-start-solo" class="btn btn-ghost">🎱 單人練習</button>
+            <button id="btn-open-challenges-card" class="btn btn-accent">🎯 18 關殘局</button>
+          </div>
+          <div id="player2-row" class="local2p-group" style="margin-top:7px;">
+            <input id="player2-name-input" type="text" maxlength="14" placeholder="玩家 2 暱稱" value="球手 2" />
+            <button id="btn-start-local2p" class="btn btn-ghost">本機輪流</button>
+          </div>
+        </div>
+
+        <div id="home-error" class="error-banner hidden"></div>
       </div>
-    </div>
+
+      <!-- 分頁二：👔 紳士衣櫃與球具（點擊即時在右側 3D 舞台變裝預覽！） -->
+      <div id="pane-home-wardrobe" class="dock-pane hidden">
+        <div class="wardrobe-hint">✨ 點擊下方款式，右側 3D 球手與球桌即時換裝預覽！</div>
+
+        <div class="w-group">
+          <div class="w-label">角色體型</div>
+          <div class="pill-seg" id="seg-body-type">
+            <button type="button" class="seg-btn active" data-val="male">🤵 紳士西裝男</button>
+            <button type="button" class="seg-btn" data-val="female">👩‍💼 幹練西裝女</button>
+          </div>
+        </div>
+
+        <div class="w-group">
+          <div class="w-label">紳士帽款</div>
+          <div class="pill-seg wrap" id="seg-hat-style">
+            <button type="button" class="seg-btn active" data-val="fedora">🎩 費多拉禮帽</button>
+            <button type="button" class="seg-btn" data-val="tophat">🎩 英倫高筒帽</button>
+            <button type="button" class="seg-btn" data-val="flatcap">🧢 復古鴨舌帽</button>
+            <button type="button" class="seg-btn gold-unlock" data-val="gold_tophat" data-req="apex">👑 金邊傳奇帽</button>
+          </div>
+        </div>
+
+        <div class="w-group">
+          <div class="w-label">絲綢領帶／帽帶配色</div>
+          <div class="swatch-row" id="swatch-accent-color">
+            <button type="button" class="swatch-dot active" data-val="0" style="background:#1e40af" title="寶石藍"></button>
+            <button type="button" class="swatch-dot" data-val="1" style="background:#991b1b" title="酒館紅"></button>
+            <button type="button" class="swatch-dot" data-val="2" style="background:#065f46" title="祖母綠"></button>
+            <button type="button" class="swatch-dot" data-val="3" style="background:#6b21a8" title="皇家紫"></button>
+            <button type="button" class="swatch-dot" data-val="4" style="background:#9a3412" title="琥珀橘"></button>
+            <button type="button" class="swatch-dot" data-val="5" style="background:#0f766e" title="孔雀青"></button>
+          </div>
+        </div>
+
+        <div class="w-group">
+          <div class="w-label">球桿工藝皮膚</div>
+          <div class="pill-seg wrap" id="seg-cue-skin">
+            <button type="button" class="seg-btn active" data-val="classic">硬楓黑檀</button>
+            <button type="button" class="seg-btn" data-val="carbon">⚡ 3K 碳纖</button>
+            <button type="button" class="seg-btn" data-val="royal">👑 黑檀王冠</button>
+            <button type="button" class="seg-btn" data-val="snooker">🎯 英式梣木</button>
+            <button type="button" class="seg-btn gold-unlock" data-val="gold_legend" data-req="master">👑 24K 純金鑲鑽桿</button>
+          </div>
+        </div>
+
+        <div class="w-group">
+          <div class="w-label">球桌絨布質感配色</div>
+          <div class="pill-seg wrap" id="seg-felt-theme">
+            <button type="button" class="seg-btn active" data-val="default">模式預設</button>
+            <button type="button" class="seg-btn" data-val="crimson">🍷 酒館深紅</button>
+            <button type="button" class="seg-btn" data-val="emerald">🍀 皇家翠綠</button>
+            <button type="button" class="seg-btn" data-val="blue">💎 賽事藍</button>
+            <button type="button" class="seg-btn" data-val="obsidian">🖤 午夜黑金</button>
+          </div>
+        </div>
+
+        <div class="w-group">
+          <div class="w-label">母球賽事款式</div>
+          <div class="pill-seg" id="seg-cueball-style">
+            <button type="button" class="seg-btn active" data-val="pro_dots">🔴 Aramith 六紅點轉播球</button>
+            <button type="button" class="seg-btn" data-val="classic">⚪ 經典純象牙白</button>
+          </div>
+        </div>
+
+        <label class="check-row">
+          <input id="call-pocket-check" type="checkbox" checked />
+          <span>中式黑八啟用「打黑八指定報袋（Call Pocket）」</span>
+        </label>
+      </div>
+    </aside>
+
+    <!-- 右下角優雅 3D 展示說明浮標 -->
+    <div class="stage-live-badge">✨ LIVE 3D CLUB STAGE · 即時實景預覽</div>
   </div>
 
   <!-- =========================================================
@@ -543,14 +577,16 @@
               <option value="carbon">⚡ 黑科技碳纖維桿</option>
               <option value="royal">👑 黑檀鑲金王冠桿</option>
               <option value="snooker">🎯 英式梣木手工桿</option>
+              <option value="gold_legend">👑 24K 純金鑲鑽傳奇桿</option>
             </select>
           </label>
           <label class="set-row">
             <span>紳士帽款</span>
             <select id="set-hat-style">
               <option value="fedora">🎩 紳士禮帽</option>
-              <option value="tophat">👑 英倫高筒帽</option>
+              <option value="tophat">🎩 英倫高筒帽</option>
               <option value="flatcap">🧢 復古鴨舌帽</option>
+              <option value="gold_tophat">👑 金邊傳奇高帽</option>
             </select>
           </label>
           <label class="set-row">
@@ -604,8 +640,8 @@
           </label>
           <div class="set-checks">
             <label><input id="set-bgm-on" type="checkbox" /> <span>開啟暗黑酒館爵士輕音樂</span></label>
-            <label><input id="set-referee-voice" type="checkbox" checked /> <span>🎙 開啟現場裁判語音播報＆觀眾掌聲</span></label>
-            <label><input id="set-auto-replay" type="checkbox" checked /> <span>精彩進球自動 0.4× 慢動作重播</span></label>
+            <label><input id="set-referee-voice" type="checkbox" checked /> <span>👏 開啟俱樂部現場觀眾掌聲與歡呼</span></label>
+            <label><input id="set-auto-replay" type="checkbox" checked /> <span>最後一顆致勝球自動 0.4× 慢動作重播</span></label>
             <label><input id="set-show-minimap" type="checkbox" checked /> <span>顯示左上戰術雷達小地圖</span></label>
             <label><input id="set-show-fps" type="checkbox" checked /> <span>顯示即時 FPS 幀率計數器</span></label>
             <label><input id="set-show-hint" type="checkbox" checked /> <span>顯示底部操作快捷鍵提示列</span></label>
@@ -655,8 +691,11 @@
     </div>
   </div>
 
-  <!-- 輕量浮動提示 -->
-  <div id="toast" class="toast hidden"></div>
+    <!-- 開球測速雷達徽章（開球瞬間低調顯示 km/h！） -->
+    <div id="break-speed-badge" class="break-speed-badge hidden"></div>
+
+    <!-- 輕量浮動提示 -->
+    <div id="toast" class="toast hidden"></div>
 
   <script src="/socket.io/socket.io.js"></script>
   <script type="module" src="/js/main.js"></script>

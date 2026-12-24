@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { GAME_MODES, CUE_SKINS, getTableGeometry, getSnookerSpots } from '/shared/constants.js';
 import { computeAimPreview, isValidCuePlacement } from '/shared/physics.js';
@@ -72,16 +73,39 @@ export class BilliardsScene3D {
     );
     this.avatarManager = new AvatarManager3D(this.avatarsGroup);
 
-    // 電影級後製光影（半解析度 UnrealBloomPass 省 4× GPU 負載，支援 120Hz 螢幕滿血順跑；亦可一鍵切 120FPS 競技極速！）
+    // 電影級後製光影（半解析度 UnrealBloomPass ＋ V5 暗黑酒館電影膠片色彩分級與柔邊暗角，維持 85-120FPS！）
     this.qualityMode = 'cinema'; // 'cinema' | 'pro120' | 'fast'
     this.highQuality = true;
+    this.cueBallStyle = 'pro_dots'; // 'pro_dots' (六紅點轉播母球) | 'classic' (純象牙白)
     this.composer = null;
     this.bloomPass = null;
     try {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(480, 320), 0.15, 0.36, 0.90);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(480, 320), 0.16, 0.36, 0.88);
       this.composer.addPass(this.bloomPass);
+      // V5：極輕量暗黑酒館膠片分級著色器（香檳金高光＋溫潤暗部＋柔和電影暗角）
+      const noirFilmPass = new ShaderPass({
+        uniforms: { tDiffuse: { value: null } },
+        vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+        fragmentShader: `
+          uniform sampler2D tDiffuse;
+          varying vec2 vUv;
+          void main() {
+            vec4 col = texture2D(tDiffuse, vUv);
+            // 輕微電影對比與微暖金高光層次
+            vec3 c = col.rgb;
+            float luma = dot(c, vec3(0.299, 0.587, 0.114));
+            c = mix(c * vec3(0.98, 0.96, 1.02), c * vec3(1.03, 1.01, 0.96), smoothstep(0.18, 0.78, luma));
+            // 柔和四周電影暗角（Vignette）讓球桌成為視覺絕對焦點
+            vec2 d = vUv - vec2(0.5);
+            float vig = 1.0 - dot(d, d) * 0.42;
+            c *= clamp(vig, 0.74, 1.0);
+            gl_FragColor = vec4(c, col.a);
+          }
+        `
+      });
+      this.composer.addPass(noirFilmPass);
       this.composer.addPass(new OutputPass());
     } catch {
       this.composer = null;
@@ -141,41 +165,41 @@ export class BilliardsScene3D {
   }
 
   /**
-   * 程序化烘培撞球俱樂部環境反射貼圖（讓球體清漆、黃銅袋角與實木漆面呈現真實燈光倒影）
+   * V1：程序化烘培俱樂部 HDR 環境反射貼圖（三盞長條頂燈＋暖金吧檯光帶＋桌布反光，讓每顆撞球都有真實 3 燈箱鏡面反射！）
    */
   buildEnvironmentMap() {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color('#141820');
+    envScene.background = new THREE.Color('#161316');
 
-    // 模擬球桌正上方三條暖白主燈箱（球體表面會出現超逼真的長條狀高光反射！）
-    const lightMat = new THREE.MeshBasicMaterial({ color: '#fff6e3' });
-    for (const lx of [-2.4, 0, 2.4]) {
-      const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 0.75), lightMat);
-      panel.position.set(lx, 4.2, 0);
+    // 三盞高亮度暖白球桌頂燈長條（會在每顆 Aramith 球面映出超迷人的三條長高光！）
+    const lightMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#fff7e6').multiplyScalar(2.4) });
+    for (const lx of [-2.3, 0, 2.3]) {
+      const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.55, 0.62), lightMat);
+      panel.position.set(lx, 3.8, 0);
       panel.rotation.x = Math.PI / 2;
       envScene.add(panel);
     }
 
-    // 暖色俱樂部側牆壁燈反射點
-    const warmMat = new THREE.MeshBasicMaterial({ color: '#b87a3d' });
-    for (const [x, z, ry] of [[-5, -4, 0], [5, -4, 0], [-5, 4, Math.PI], [5, 4, Math.PI]]) {
-      const s = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 1.2), warmMat);
-      s.position.set(x, 1.8, z);
+    // 暖金酒館吧檯與壁燈光點反射
+    const warmMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#d9934c').multiplyScalar(1.6) });
+    for (const [x, z, ry] of [[-4.8, -3.8, 0], [0, -4.4, 0], [4.8, -3.8, 0], [-4.8, 3.8, Math.PI], [4.8, 3.8, Math.PI]]) {
+      const s = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.0), warmMat);
+      s.position.set(x, 1.85, z);
       s.rotation.y = ry;
       envScene.add(s);
     }
 
-    // 底部球呢微綠反光
+    // 柔和底部檯呢反光
     const bounce = new THREE.Mesh(
       new THREE.PlaneGeometry(12, 12),
-      new THREE.MeshBasicMaterial({ color: '#18422d' })
+      new THREE.MeshBasicMaterial({ color: '#1b4738' })
     );
-    bounce.position.y = -3.0;
+    bounce.position.y = -2.8;
     bounce.rotation.x = -Math.PI / 2;
     envScene.add(bounce);
 
-    const envRT = pmrem.fromScene(envScene, 0.04);
+    const envRT = pmrem.fromScene(envScene, 0.032);
     this.scene.environment = envRT.texture;
     pmrem.dispose();
   }
@@ -240,13 +264,22 @@ export class BilliardsScene3D {
    * 建造高級暗黑紳士酒館（雕花實木護牆板、復古酒館圓桌椅與威士忌酒杯、高櫃球桿牆與暖金壁燈光影）
    */
   buildClubRoom() {
-    // 溫暖高對比暗黑酒館電影光影（深邃暗部＋飽滿球呢色彩＋立體球體與西裝輪廓）
-    const hemi = new THREE.HemisphereLight('#ffe0bd', '#1a1310', 0.48);
+    // 溫暖高對比暗黑酒館電影光影 ＋ V7 人物專屬三點輪廓補光（讓 3D 西裝紳士肩線、翻領與五官清晰立體絕不黑一團！）
+    const hemi = new THREE.HemisphereLight('#ffe6c8', '#221814', 0.62);
     this.scene.add(hemi);
 
-    const hallGlow = new THREE.PointLight('#ffd4a0', 1.15, 16, 1.5);
+    const hallGlow = new THREE.PointLight('#ffd7a6', 1.28, 18, 1.45);
     hallGlow.position.set(0, 3.15, 0);
     this.scene.add(hallGlow);
+
+    // V7：主暖金輪廓側光 ＋ 柔和冷青補光（專為深灰／午夜西裝勾勒立體高級布料高光！）
+    const charRimWarm = new THREE.DirectionalLight('#ffe2b8', 0.85);
+    charRimWarm.position.set(-3.6, 3.4, 2.8);
+    this.scene.add(charRimWarm);
+
+    const charRimCool = new THREE.DirectionalLight('#9dc2f0', 0.38);
+    charRimCool.position.set(3.8, 2.6, -3.2);
+    this.scene.add(charRimCool);
 
     // 兩盞主吊燈聚光（呈現飽滿深邃賽用球呢色澤、銳利球體陰影與高光！）
     const makeLampLight = (x) => {
@@ -1166,56 +1199,25 @@ export class BilliardsScene3D {
       mesh.receiveShadow = true;
       this.tableGroup.add(mesh);
 
-      // 袋角收尾結構：依球桌類型打造真實斜切袋喉（美式）或圓弧球呢包角（中式／司諾克）
+      // 袋角平滑收尾：徹底移除原本外貼凸出的那兩根矩形方塊，全模式統一採用流暢齊平圓潤收邊順勢捲入袋口！
       const ends = [
-        { x: r.x1, z: r.z1, dirX: -dx / len, dirZ: -dz / len },
-        { x: r.x2, z: r.z2, dirX: dx / len, dirZ: dz / len }
+        { x: r.x1, z: r.z1 },
+        { x: r.x2, z: r.z2 }
       ];
       for (const end of ends) {
-        const isSideEnd = Math.abs(end.x) < 0.25 && Math.abs(Math.abs(end.z) - halfW) < 0.05;
-        if (isAmerican) {
-          // 美式九號球：141° 底袋／102° 中袋斜切袋口喉部 ＋ 黑色橡膠袋角墊片（Pocket Facing）
-          const jawAngle = isSideEnd ? 0.24 : 0.72; // 偏向袋心斜切
-          const outDirX = ox !== 0 ? Math.sign(ox) : 0;
-          const outDirZ = oz !== 0 ? Math.sign(oz) : 0;
-          const throatDirX = end.dirX * Math.cos(jawAngle) + outDirX * Math.sin(jawAngle);
-          const throatDirZ = end.dirZ * Math.cos(jawAngle) + outDirZ * Math.sin(jawAngle);
-          const jawLen = isSideEnd ? 0.030 : 0.036;
-
-          const jawMesh = new THREE.Mesh(new THREE.BoxGeometry(jawLen, cushionHeight - 0.002, 0.024), cushionMat);
-          jawMesh.position.set(
-            end.x + ox * 0.48 + throatDirX * (jawLen * 0.36),
-            TABLE_SURFACE_Y + cushionHeight / 2 - 0.002,
-            end.z + oz * 0.48 + throatDirZ * (jawLen * 0.36)
-          );
-          jawMesh.rotation.y = -Math.atan2(throatDirZ, throatDirX);
-          jawMesh.castShadow = true;
-          this.tableGroup.add(jawMesh);
-
-          // 黑色橡膠緩衝墊片（貼於袋口斜切內面）
-          const pad = new THREE.Mesh(new THREE.BoxGeometry(jawLen * 0.92, cushionHeight - 0.004, 0.004), facingMat);
-          pad.position.set(
-            end.x + ox * 0.28 + throatDirX * (jawLen * 0.44),
-            TABLE_SURFACE_Y + cushionHeight / 2 - 0.002,
-            end.z + oz * 0.28 + throatDirZ * (jawLen * 0.44)
-          );
-          pad.rotation.y = jawMesh.rotation.y;
-          this.tableGroup.add(pad);
-        } else {
-          // 中式黑八／司諾克：流暢圓弧球呢袋角（Bullnose Rounded Pocket Jaw）向袋內順勢捲入
-          const bullR = cushionThick * 0.48;
-          const bull = new THREE.Mesh(
-            new THREE.CylinderGeometry(bullR, bullR * 0.92, cushionHeight - 0.001, 18),
-            cushionMat
-          );
-          bull.position.set(
-            end.x + ox * 0.56,
-            TABLE_SURFACE_Y + cushionHeight / 2 - 0.001,
-            end.z + oz * 0.56
-          );
-          bull.castShadow = true;
-          this.tableGroup.add(bull);
-        }
+        const bullR = isAmerican ? cushionThick * 0.44 : cushionThick * 0.48;
+        const bull = new THREE.Mesh(
+          new THREE.CylinderGeometry(bullR, bullR * 0.90, cushionHeight - 0.001, 20),
+          cushionMat
+        );
+        bull.position.set(
+          end.x + ox * 0.54,
+          TABLE_SURFACE_Y + cushionHeight / 2 - 0.001,
+          end.z + oz * 0.54
+        );
+        bull.castShadow = true;
+        bull.receiveShadow = true;
+        this.tableGroup.add(bull);
       }
     }
 
@@ -2632,7 +2634,8 @@ export class BilliardsScene3D {
    * 製作單顆球體的職業錦標賽級高清貼圖（象牙白樹脂底色、Aramith 雙環號碼圓框、Pro-Cup 六紅點母球）
    */
   getBallTexture(ball) {
-    const key = `${ball.kind}-${ball.number ?? 'x'}-${ball.color}-${ball.stripe ? 1 : 0}`;
+    const cueStyle = ball.kind === 'cue' ? this.cueBallStyle : '';
+    const key = `${ball.kind}-${ball.number ?? 'x'}-${ball.color}-${ball.stripe ? 1 : 0}-${cueStyle}`;
     if (this.ballTextureCache.has(key)) return this.ballTextureCache.get(key);
 
     const W = 1024;
@@ -2656,17 +2659,19 @@ export class BilliardsScene3D {
       ctx.fillStyle = sheen;
       ctx.fillRect(0, 0, W, H);
 
-      // 職業 TV 賽球 Pro-Cup 六顆深紅點（清楚看見每一下推桿、拉桿與塞球自轉！）
-      ctx.fillStyle = '#b91c22';
-      const dots = [
-        [W * 0.25, H * 0.5], [W * 0.75, H * 0.5],
-        [W * 0.5, H * 0.5],  [W * 0.0, H * 0.5],
-        [W * 0.5, H * 0.16], [W * 0.5, H * 0.84]
-      ];
-      for (const [dx, dy] of dots) {
-        ctx.beginPath();
-        ctx.arc(dx, dy, 20, 0, Math.PI * 2);
-        ctx.fill();
+      // Aramith Pro-Cup 職業電視轉播「六紅點母球」（可於衣櫃自由切換六紅點／純象牙白！）
+      if (this.cueBallStyle !== 'classic') {
+        ctx.fillStyle = '#c41e25';
+        const dots = [
+          [W * 0.25, H * 0.5], [W * 0.75, H * 0.5],
+          [W * 0.5, H * 0.5],  [W * 0.0, H * 0.5],
+          [W * 0.5, H * 0.16], [W * 0.5, H * 0.84]
+        ];
+        for (const [dx, dy] of dots) {
+          ctx.beginPath();
+          ctx.arc(dx, dy, 22, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
     } else if (ball.kind === 'pool') {
       if (ball.stripe) {
@@ -3367,8 +3372,8 @@ export class BilliardsScene3D {
           clearcoat: 1.0,
           clearcoatRoughness: 0.03,
           ior: 1.56,
-          reflectivity: 0.92,
-          envMapIntensity: 1.35
+          reflectivity: 0.96,
+          envMapIntensity: 1.55
         });
         const mesh = new THREE.Mesh(new THREE.SphereGeometry(R, 40, 30), mat);
         mesh.castShadow = true;
@@ -3629,6 +3634,26 @@ export class BilliardsScene3D {
   cancelTauntPreview() {
     this.tauntPreview.active = false;
     this.tauntPreview.timer = 0;
+  }
+
+  setCueBallStyle(style = 'pro_dots') {
+    const next = style === 'classic' ? 'classic' : 'pro_dots';
+    if (this.cueBallStyle === next) return;
+    this.cueBallStyle = next;
+    const cueEntry = this.ballMeshes.get(0);
+    const cueData = this.latestBalls.find(b => b.id === 0);
+    if (cueEntry && cueData) {
+      cueEntry.mesh.material.map = this.getBallTexture(cueData);
+      cueEntry.mesh.material.needsUpdate = true;
+    }
+  }
+
+  setShowcaseAvatar(opts) {
+    this.avatarManager.setShowcaseAvatar(opts);
+  }
+
+  triggerAudienceCheer(kind = 'light') {
+    this.avatarManager.triggerAudienceCheer?.(kind);
   }
 
   triggerAvatarChalkRub(memberId) {
@@ -4312,6 +4337,16 @@ export class BilliardsScene3D {
           cueZ + Math.sin(this.latestAim.angle) * 0.72
         );
       }
+    } else if (this.cameraMode === 'home_showcase') {
+      // 3A 首頁沉浸舞台視角：將 3D 球桌與換裝紳士穩穩鎖在右側 60% 黃金構圖區，絕不被左側毛玻璃選單遮擋或飄出畫面！
+      const yaw = 0.66 + Math.sin(performance.now() * 0.00025) * 0.055;
+      const dist = 3.55;
+      desiredPos.set(
+        Math.cos(yaw) * dist + 0.32,
+        TABLE_SURFACE_Y + 1.15,
+        Math.sin(yaw) * dist + 0.38
+      );
+      desiredTarget.set(-0.34, TABLE_SURFACE_Y + 0.24, 0.04);
     } else {
       // 3D 自由軌道視角
       const clampedPitch = Math.max(0.18, Math.min(1.42, this.orbitPitch));

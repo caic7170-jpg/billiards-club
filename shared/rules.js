@@ -198,9 +198,10 @@ export function createMatchState(modeId, activePlayers, options = {}) {
     shotsTaken,
     potsMade,
 
-    // 精彩擊球標記與特技徽章（連進／跳球／翻袋／單桿破50／破百）
+    // 精彩擊球與現場觀眾反應（只於本局最後一顆絕殺致勝球才觸發自動慢動作重播！）
     lastShotHighlight: false,
     lastShotBadge: null,
+    lastShotAudience: null, // 'light' | 'big' | 'ooh' | null
 
     // 局內訊息
     lastEvent: '開球！請先在開球區擺放母球，準備就緒即可出桿。',
@@ -415,6 +416,7 @@ export function resolveShot(state, summary, preShotSnapshot) {
   state.shotCount += 1;
   state.lastShotHighlight = false;
   state.lastShotBadge = null;
+  state.lastShotAudience = null;
   state.snookerFoulChoice = null;
   state.nineBallPushChoice = null;
 
@@ -538,21 +540,15 @@ function resolveNineBallShot(state, summary, snap) {
   // 合法擊球，清除該玩家連續犯規紀錄
   state.consecutiveFouls[shooter.id] = 0;
 
-  // 合法打進 9 號球 → 獲勝！
+  // 合法打進 9 號球 → 獲勝！（最後一顆絕殺球才自動重播＋全場觀眾起立歡呼！）
   if (ninePotted) {
     recordShotStats(state, shooter.id, true);
     state.phase = 'frame_over';
     state.winnerId = shooter.id;
     state.loserId = state.players.length === 2 ? nextPlayer.id : null;
     state.lastShotHighlight = true;
-    state.lastShotBadge = snap.wasBreak
-      ? { text: '👑 黃金開球絕殺！', kind: 'gold' }
-      : (classifyTrickBadge(state, shooter.id, summary, objectPotted) || { text: '🏆 絕殺 9 號球！', kind: 'gold' });
-    state.lastEvent = snap.wasBreak
-      ? `黃金開球！${shooter.name} 一桿開進 9 號球直接獲勝！🏆`
-      : (summary.jumpedOver
-        ? `神仙跳球絕殺！${shooter.name} 跳球打進 9 號球贏得本局！🏆`
-        : `${shooter.name} 合法打進 9 號球，贏得本局！🏆`);
+    state.lastShotAudience = 'big';
+    state.lastEvent = `${shooter.name} 贏得本局！🏆`;
     state.lastEventType = 'win';
     return;
   }
@@ -562,18 +558,14 @@ function resolveNineBallShot(state, summary, snap) {
     state.nineBallPushAvailable = true;
   }
 
-  // 有合法進球 → 繼續擊球
+  // 有合法進球 → 繼續擊球（取消文字廣播，純由現場觀眾依精彩度鼓掌歡呼！）
   if (objectPotted.length > 0) {
     recordShotStats(state, shooter.id, true);
     state.ballInHand = false;
     state.phase = 'aiming';
     const badge = classifyTrickBadge(state, shooter.id, summary, objectPotted);
-    state.lastShotBadge = badge;
-    if (summary.jumpedOver || objectPotted.length >= 2 || (badge && badge.kind === 'gold')) {
-      state.lastShotHighlight = true;
-    }
-    const prefix = badge ? `${badge.text} ` : '';
-    state.lastEvent = `${prefix}${shooter.name} 打進 ${objectPotted.map(n => `${n}號`).join('、')}，繼續擊球！`;
+    state.lastShotAudience = (summary.jumpedOver || objectPotted.length >= 2 || badge) ? 'big' : 'light';
+    state.lastEvent = '';
     state.lastEventType = 'good';
     return;
   }
@@ -583,8 +575,8 @@ function resolveNineBallShot(state, summary, snap) {
   state.currentTurnIndex = nextIndex;
   state.ballInHand = false;
   state.phase = 'aiming';
-  const pushTip = state.nineBallPushAvailable ? '（本桿可選擇「⚡ 推球 Push-Out」）' : '';
-  state.lastEvent = `${shooter.name} 未進球，換 ${nextPlayer.name} 擊球${pushTip}。`;
+  state.lastShotAudience = 'ooh';
+  state.lastEvent = state.nineBallPushAvailable ? '本桿可選擇「⚡ 推球 Push-Out」' : '';
   state.lastEventType = 'info';
 }
 
@@ -677,15 +669,15 @@ function resolveEightBallShot(state, summary) {
         state.lastEventType = 'win';
         return;
       }
-      // 合法清台打進 8 號黑球 → 獲勝！
+      // 合法清台打進 8 號黑球 → 獲勝！（最後一顆絕殺球才觸發自動慢動作重播！）
       recordShotStats(state, shooter.id, true);
       state.phase = 'frame_over';
       state.winnerId = shooter.id;
       state.loserId = opponent.id;
       state.lastShotHighlight = true;
-      state.lastShotBadge = classifyTrickBadge(state, shooter.id, summary, [8]) || { text: '🏆 黑八絕殺清台！', kind: 'gold' };
+      state.lastShotAudience = 'big';
       state.calledPocketId = null;
-      state.lastEvent = `${shooter.name} 漂亮打進 8 號黑球，贏得本局！🏆`;
+      state.lastEvent = `${shooter.name} 贏得本局！🏆`;
       state.lastEventType = 'win';
       return;
     }
@@ -696,6 +688,7 @@ function resolveEightBallShot(state, summary) {
     recordShotStats(state, shooter.id, false);
     state.currentTurnIndex = nextIndex;
     resetCueBallForPlacement(state, wasBreak ? 'kitchen' : 'anywhere');
+    state.lastShotAudience = 'ooh';
     state.lastEvent = `犯規（${foulReason}）！換 ${opponent.name} 獲得${wasBreak ? '開球線後' : '全場'}自由球。`;
     state.lastEventType = 'foul';
     return;
@@ -707,8 +700,8 @@ function resolveEightBallShot(state, summary) {
       recordShotStats(state, shooter.id, true);
       state.ballInHand = false;
       state.phase = 'aiming';
-      state.lastShotBadge = { text: '💥 完美開球進袋！', kind: 'gold' };
-      state.lastEvent = `${shooter.name} 開球進球！球局仍為開放（尚未分組），請繼續選球。`;
+      state.lastShotAudience = 'light';
+      state.lastEvent = '';
       state.lastEventType = 'good';
       return;
     }
@@ -716,7 +709,7 @@ function resolveEightBallShot(state, summary) {
     state.currentTurnIndex = nextIndex;
     state.ballInHand = false;
     state.phase = 'aiming';
-    state.lastEvent = `開球未進，球局開放，換 ${opponent.name} 擊球。`;
+    state.lastEvent = '';
     state.lastEventType = 'info';
     return;
   }
@@ -730,8 +723,8 @@ function resolveEightBallShot(state, summary) {
       if (opponent.id !== shooter.id) state.eightBallGroups[opponent.id] = 'stripes';
       state.ballInHand = false;
       state.phase = 'aiming';
-      state.lastShotBadge = classifyTrickBadge(state, shooter.id, summary, solidsPotted);
-      state.lastEvent = `${shooter.name} 確立選擇【全色球（1–7）】，繼續擊球！`;
+      state.lastShotAudience = 'light';
+      state.lastEvent = `${shooter.name} 確立球組：全色球（1–7）`;
       state.lastEventType = 'good';
       return;
     }
@@ -742,18 +735,17 @@ function resolveEightBallShot(state, summary) {
       if (opponent.id !== shooter.id) state.eightBallGroups[opponent.id] = 'solids';
       state.ballInHand = false;
       state.phase = 'aiming';
-      state.lastShotBadge = classifyTrickBadge(state, shooter.id, summary, stripesPotted);
-      state.lastEvent = `${shooter.name} 確立選擇【花色球（9–15）】，繼續擊球！`;
+      state.lastShotAudience = 'light';
+      state.lastEvent = `${shooter.name} 確立球組：花色球（9–15）`;
       state.lastEventType = 'good';
       return;
     }
     if (solidsPotted.length > 0 && stripesPotted.length > 0) {
-      // 同時進全色和花色，球局維持開放並繼續
       recordShotStats(state, shooter.id, true);
       state.ballInHand = false;
       state.phase = 'aiming';
-      state.lastShotBadge = { text: '💥 雙花進袋！', kind: 'gold' };
-      state.lastEvent = `${shooter.name} 同時進全色與花色球，球局維持開放，請繼續擊球！`;
+      state.lastShotAudience = 'light';
+      state.lastEvent = '';
       state.lastEventType = 'good';
       return;
     }
@@ -761,29 +753,30 @@ function resolveEightBallShot(state, summary) {
     state.currentTurnIndex = nextIndex;
     state.ballInHand = false;
     state.phase = 'aiming';
-    state.lastEvent = `${shooter.name} 未進球，換 ${opponent.name} 擊球。`;
+    state.lastShotAudience = 'ooh';
+    state.lastEvent = '';
     state.lastEventType = 'info';
     return;
   }
 
-  // 已分組狀態：檢查是否打進自己的球
+  // 已分組狀態：檢查是否打進自己的球（取消進球廣播，僅觸發現場觀眾掌聲）
   const pottedOwn = myGroup === 'solids' ? solidsPotted.length > 0 : stripesPotted.length > 0;
   if (pottedOwn) {
     recordShotStats(state, shooter.id, true);
     const ownList = myGroup === 'solids' ? solidsPotted : stripesPotted;
     const badge = classifyTrickBadge(state, shooter.id, summary, ownList);
-    state.lastShotBadge = badge;
-    if (badge && badge.kind === 'gold') state.lastShotHighlight = true;
+    state.lastShotAudience = badge ? 'big' : 'light';
     state.ballInHand = false;
     state.phase = 'aiming';
-    state.lastEvent = `${badge ? `${badge.text} ` : ''}${shooter.name} 打進己方球組，繼續擊球！`;
+    state.lastEvent = '';
     state.lastEventType = 'good';
   } else {
     recordShotStats(state, shooter.id, false);
     state.currentTurnIndex = nextIndex;
     state.ballInHand = false;
     state.phase = 'aiming';
-    state.lastEvent = `${shooter.name} 未進己方目標球，換 ${opponent.name} 擊球。`;
+    state.lastShotAudience = 'ooh';
+    state.lastEvent = '';
     state.lastEventType = 'info';
   }
 }
@@ -984,8 +977,8 @@ function resolveSnookerShot(state, summary, preSnap = null) {
     state.snookerTarget = target === 'red' ? 'any_color' : target;
     state.ballInHand = false;
     state.phase = 'aiming';
-    state.lastShotBadge = { text: '🎯 自由球得分！', kind: 'accent' };
-    state.lastEvent = `${shooter.name} 自由球打進（+${gain} 分，單桿 ${state.breaks[shooter.id]}），請繼續擊打！`;
+    state.lastShotAudience = 'light';
+    state.lastEvent = '';
     state.lastEventType = 'good';
     return;
   }
@@ -1006,12 +999,12 @@ function resolveSnookerShot(state, summary, preSnap = null) {
     state.currentTurnIndex = nextIndex;
     state.ballInHand = false;
     state.phase = 'aiming';
-    state.lastEvent = `${shooter.name} 未進球，換 ${opponent.name} 擊球。`;
+    state.lastEvent = '';
     state.lastEventType = 'info';
     return;
   }
 
-  // 合法進球！計分並累積單桿 Break（偵測單桿破 50 / 破百 Century Break！）
+  // 合法進球！計分並累積單桿 Break（取消文字廣播與中途自動重播，純由觀眾依單桿表現鼓掌歡呼！）
   recordShotStats(state, shooter.id, true);
   const prevBreak = state.breaks[shooter.id] || 0;
   const gained = pottedBalls.reduce((sum, b) => sum + b.value, 0);
@@ -1022,15 +1015,7 @@ function resolveSnookerShot(state, summary, preSnap = null) {
   }
 
   const curBreak = state.breaks[shooter.id];
-  if (prevBreak < 100 && curBreak >= 100) {
-    state.lastShotBadge = { text: `👑 單桿破百 ${curBreak} 分！CENTURY!`, kind: 'gold' };
-    state.lastShotHighlight = true;
-  } else if (prevBreak < 50 && curBreak >= 50) {
-    state.lastShotBadge = { text: `🔥 單桿破 50（${curBreak} 分）！`, kind: 'fire' };
-    state.lastShotHighlight = true;
-  } else {
-    state.lastShotBadge = classifyTrickBadge(state, shooter.id, summary, pottedBalls.map(b => b.id));
-  }
+  state.lastShotAudience = ((prevBreak < 50 && curBreak >= 50) || (prevBreak < 100 && curBreak >= 100)) ? 'big' : 'light';
 
   const redsLeft = state.balls.filter(b => b.kind === 'red' && !b.pocketed).length;
 
@@ -1038,8 +1023,7 @@ function resolveSnookerShot(state, summary, preSnap = null) {
     state.snookerTarget = 'any_color';
     state.ballInHand = false;
     state.phase = 'aiming';
-    if (summary.jumpedOver) state.lastShotHighlight = true;
-    state.lastEvent = `${shooter.name} 打進 ${pottedBalls.length} 顆紅球（+${gained} 分，單桿 ${state.breaks[shooter.id]}），請接著打彩球！`;
+    state.lastEvent = '';
     state.lastEventType = 'good';
     return;
   }
@@ -1047,7 +1031,6 @@ function resolveSnookerShot(state, summary, preSnap = null) {
   if (target === 'any_color') {
     const pottedColor = pottedBalls[0];
     respotSnookerColor(state, pottedColor);
-    if (pottedColor.value >= 6) state.lastShotHighlight = true;
 
     if (redsLeft > 0) {
       state.snookerTarget = 'red';
@@ -1059,22 +1042,23 @@ function resolveSnookerShot(state, summary, preSnap = null) {
 
     state.ballInHand = false;
     state.phase = 'aiming';
-    state.lastEvent = `${shooter.name} 打進${pottedColor.label}（+${gained} 分，單桿 ${state.breaks[shooter.id]}）！`;
+    state.lastEvent = '';
     state.lastEventType = 'good';
     return;
   }
 
-  // 清彩階段：進袋彩球不回位
+  // 清彩階段：進袋彩球不回位（只有打進最後一顆黑球贏局才觸發自動慢動作重播！）
   const nextColor = getNextClearanceTarget(state.balls);
   if (!nextColor) {
     state.lastShotHighlight = true;
-    return finishSnookerFrame(state, `${shooter.name} 清台打進最後黑球（+${gained} 分）！`);
+    state.lastShotAudience = 'big';
+    return finishSnookerFrame(state, `${shooter.name} 清台打進最後黑球！`);
   }
 
   state.snookerTarget = nextColor;
   state.ballInHand = false;
   state.phase = 'aiming';
-  state.lastEvent = `${shooter.name} 清掉${pottedBalls[0].label}（+${gained} 分，單桿 ${state.breaks[shooter.id]}），下一目標：${SNOOKER_COLORS[nextColor].label}！`;
+  state.lastEvent = '';
   state.lastEventType = 'good';
 }
 

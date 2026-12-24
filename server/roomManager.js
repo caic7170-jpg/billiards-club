@@ -150,6 +150,7 @@ export class RoomManager {
       colorIndex: Number.isInteger(opts.colorIndex) ? opts.colorIndex % 6 : 0,
       hatStyle: HAT_STYLES[opts.hatStyle] ? opts.hatStyle : 'fedora',
       cueSkin: CUE_SKINS[opts.cueSkin] ? opts.cueSkin : 'classic',
+      bodyType: opts.bodyType === 'female' ? 'female' : 'male',
       rankBadge: opts.rankBadge || '🥉 業餘新手',
       avatar: getDefaultAvatarPose(0, modeId)
     };
@@ -325,7 +326,7 @@ export class RoomManager {
   /**
    * 透過房號加入線上房間
    */
-  joinRoom(socket, { code, playerName, asSpectator = false, hatStyle = 'fedora', cueSkin = 'classic', colorIndex = null } = {}) {
+  joinRoom(socket, { code, playerName, asSpectator = false, hatStyle = 'fedora', cueSkin = 'classic', bodyType = 'male', colorIndex = null } = {}) {
     const normalized = String(code || '').trim().toUpperCase();
     const room = this.rooms.get(normalized);
     if (!room) {
@@ -355,6 +356,7 @@ export class RoomManager {
       colorIndex: Number.isInteger(colorIndex) ? colorIndex % 6 : slotIdx % 6,
       hatStyle: HAT_STYLES[hatStyle] ? hatStyle : 'fedora',
       cueSkin: CUE_SKINS[cueSkin] ? cueSkin : 'classic',
+      bodyType: bodyType === 'female' ? 'female' : 'male',
       rankBadge: '🥉 業餘新手',
       avatar: getDefaultAvatarPose(slotIdx, room.settings.modeId)
     };
@@ -1026,13 +1028,14 @@ export class RoomManager {
   /**
    * 玩家自訂外觀（球桿皮膚、禮帽款式、專屬絲帶配色）
    */
-  updateAppearance(socket, { cueSkin, hatStyle, colorIndex } = {}) {
+  updateAppearance(socket, { cueSkin, hatStyle, colorIndex, bodyType } = {}) {
     const room = this.getRoomBySocket(socket);
     if (!room) return { ok: false };
     const member = room.members.find(m => m.id === socket.id);
     if (!member) return { ok: false };
     if (CUE_SKINS[cueSkin]) member.cueSkin = cueSkin;
     if (HAT_STYLES[hatStyle]) member.hatStyle = hatStyle;
+    if (bodyType === 'male' || bodyType === 'female') member.bodyType = bodyType;
     if (Number.isInteger(colorIndex)) member.colorIndex = ((colorIndex % 6) + 6) % 6;
     this.broadcastRoomState(room);
     return { ok: true };
@@ -1258,7 +1261,11 @@ export class RoomManager {
     room.match.ballInHand = false;
     room.aimState = { angle: a, power: 0, spinX: sx, spinY: sy, elevation: el, charging: false };
 
+    const wasBreakShot = Boolean(room.match.isBreakShot);
     applyCueShot(cue, a, p, sx, sy, el);
+    const launchSpeedMs = Math.hypot(cue.vx || 0, cue.vz || 0);
+    // 真實世界職業開球測速（換算成真實 9 呎球桌 km/h：最大力 ~38.5 km/h！）
+    const breakSpeedKmh = wasBreakShot ? Number((launchSpeedMs * 5.65).toFixed(1)) : 0;
 
     this.io.to(room.code).emit('shot_fired', {
       shooterId: activeShooter.id,
@@ -1266,7 +1273,8 @@ export class RoomManager {
       power: p,
       spinX: sx,
       spinY: sy,
-      elevation: el
+      elevation: el,
+      breakSpeedKmh
     });
 
     this.startSimulationLoop(room);
@@ -1522,15 +1530,16 @@ export class RoomManager {
       )
     });
 
-    // 儲存本桿慢動作重播（若為致勝球／跳球進袋／多球連進，自動推播精彩慢動作特寫！）
+    // 儲存本桿慢動作重播（只在最後一顆絕殺致勝球贏得本局時才自動推播慢動作，中途絕不打斷！）
     if (room.currentReplayFrames && room.currentReplayFrames.length > 6) {
+      const isFinalWinningShot = Boolean(room.match.phase === 'frame_over' && room.match.winnerId && room.match.lastShotHighlight);
       room.lastReplay = {
         ...room.currentReplayMeta,
-        highlight: Boolean(room.match.lastShotHighlight),
+        highlight: isFinalWinningShot,
         pottedIds: objPotted,
         frames: room.currentReplayFrames
       };
-      if (room.match.lastShotHighlight) {
+      if (isFinalWinningShot) {
         this.io.to(room.code).emit('shot_replay', room.lastReplay);
       }
     }
@@ -1834,6 +1843,7 @@ export class RoomManager {
         colorIndex: m.colorIndex ?? 0,
         hatStyle: m.hatStyle || 'fedora',
         cueSkin: m.cueSkin || 'classic',
+        bodyType: m.bodyType || 'male',
         avatar: m.avatar || getDefaultAvatarPose(m.colorIndex ?? 0, room.settings.modeId),
         isLocalPartner: Boolean(m.isLocalPartner),
         isAI: Boolean(m.isAI),
