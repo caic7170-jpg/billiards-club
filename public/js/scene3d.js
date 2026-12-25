@@ -11,6 +11,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { GAME_MODES, CUE_SKINS, getTableGeometry, getSnookerSpots } from '/shared/constants.js';
 import { computeAimPreview, isValidCuePlacement } from '/shared/physics.js';
+import { setupRack } from '/shared/rules.js';
 import { AvatarManager3D } from './avatars3d.js';
 
 const TABLE_SURFACE_Y = 0.80; // 球桌面距離地板高度 (m)
@@ -129,8 +130,8 @@ export class BilliardsScene3D {
     this.orbitDist = 2.65;
     this.fpElevation = 0.34;
     this.walkPose = { x: -0.45, z: 1.55, yaw: -Math.PI / 2, pitch: -0.26, eyeY: 1.56 };
-    this.camPosCurrent = new THREE.Vector3(3.12, TABLE_SURFACE_Y + 1.15, 2.55);
-    this.camTargetCurrent = new THREE.Vector3(-0.34, TABLE_SURFACE_Y + 0.24, 0.04);
+    this.camPosCurrent = new THREE.Vector3(-1.22, TABLE_SURFACE_Y + 0.84, 2.68);
+    this.camTargetCurrent = new THREE.Vector3(0.18, TABLE_SURFACE_Y + 0.36, -0.25);
 
     // 場景物件群組
     this.roomGroup = new THREE.Group();
@@ -209,9 +210,11 @@ export class BilliardsScene3D {
     this.calledPocketId = null;
     this.legalTargetIds = null;
 
-    // 視覺打擊回饋特效（巧克粉拋射、粉塵微粒、進袋金環、桌布燒痕、高速撞球微閃、吊燈飄浮金色光塵）
+    // 視覺打擊回饋特效（巧克粉拋射、粉塵微粒、進袋金環、桌布燒痕、高速撞球微閃、吊燈飄浮金色光塵、3D 抽菸煙霧！）
     this.chalkFxList = [];
     this.dustParticles = [];
+    this.smokePuffs = [];
+    this.smokeTexture = this.createSmokeTexture();
     this.pocketGlowList = [];
     this.burnMarkList = [];
     this.impactSparkList = [];
@@ -241,6 +244,7 @@ export class BilliardsScene3D {
     this.buildAimHelpers();
     this.buildHawkEyeGroup();
     this.buildTable('nineball');
+    this.showHomeDisplayRack('nineball');
     this.setVenueTheme('whiskey');
     this.resize();
   }
@@ -465,44 +469,53 @@ export class BilliardsScene3D {
       this.roomGroup.add(chairRail);
     }
 
-    // 暖金復古壁燈（帶柔和點光源，照亮護牆板木紋！）
+    // 復古雙頭黃銅暖光壁燈（兩盞柔和奶白布罩＋暖金漫射光，1:1 還原英倫紳士俱樂部牆面光影！）
     const sconceBrass = new THREE.MeshStandardMaterial({ color: '#cfa24d', metalness: 0.85, roughness: 0.22 });
-    const sconceGlow = new THREE.MeshBasicMaterial({ color: '#ffe1a8' });
-    for (const [sx, sz] of [[-3.3, -5.50], [3.3, -5.50], [-3.3, 5.50], [3.3, 5.50]]) {
-      const mount = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.30, 0.08), sconceBrass);
-      mount.position.set(sx, 2.15, sz);
+    const sconceGlow = new THREE.MeshBasicMaterial({ color: '#ffe5b4' });
+    const sconceCoords = [
+      [-2.85, -5.50], [0.22, -5.50], [2.88, -5.50],
+      [-3.3, 5.50], [3.3, 5.50]
+    ];
+    for (const [sx, sz] of sconceCoords) {
+      const zIn = sz < 0 ? 0.11 : -0.11;
+      const mount = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.26, 0.06), sconceBrass);
+      mount.position.set(sx, 2.08, sz);
       this.roomGroup.add(mount);
 
-      const zIn = sz < 0 ? 0.10 : -0.10;
-      const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.115, 0.24, 18), sconceGlow);
-      shade.position.set(sx, 2.30, sz + zIn);
-      this.roomGroup.add(shade);
+      for (const ox of [-0.095, 0.095]) {
+        const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.12, 8), sconceBrass);
+        arm.rotation.x = Math.PI / 2;
+        arm.position.set(sx + ox, 2.10, sz + zIn * 0.55);
+        const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.072, 0.15, 14), sconceGlow);
+        shade.position.set(sx + ox, 2.22, sz + zIn);
+        this.roomGroup.add(arm, shade);
+      }
 
-      const wallLight = new THREE.PointLight('#ffbf75', 1.45, 7.5, 1.6);
-      wallLight.position.set(sx, 2.35, sz + zIn * 3.5);
+      const wallLight = new THREE.PointLight('#ffbd70', 1.35, 7.2, 1.6);
+      wallLight.position.set(sx, 2.26, sz + zIn * 3.4);
       this.roomLights.wallLights.push(wallLight);
       this.roomGroup.add(wallLight);
     }
 
-    // 後牆高大實木球桿陳列櫃（致敬《九球輪盤賭》背景深木球桿展示櫃）
+    // 左側遠牆實木球桿陳列櫃（避開中右石砌壁爐與威士忌酒牆，空間協調大氣！）
     const cabMat = new THREE.MeshPhysicalMaterial({ color: '#2b1810', roughness: 0.38, clearcoat: 0.4 });
-    const cabBack = new THREE.Mesh(new THREE.BoxGeometry(1.55, 2.75, 0.12), cabMat);
-    cabBack.position.set(0.85, 1.40, -5.48);
+    const cabBack = new THREE.Mesh(new THREE.BoxGeometry(1.45, 2.65, 0.12), cabMat);
+    cabBack.position.set(-4.45, 1.35, -5.48);
     this.roomGroup.add(cabBack);
 
-    for (const px of [0.12, 1.58]) {
-      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 2.85, 0.22), moldingMat);
-      pillar.position.set(px, 1.43, -5.44);
+    for (const px of [-5.12, -3.78]) {
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 2.75, 0.22), moldingMat);
+      pillar.position.set(px, 1.38, -5.44);
       this.roomGroup.add(pillar);
     }
-    const cabTop = new THREE.Mesh(new THREE.BoxGeometry(1.70, 0.12, 0.26), moldingMat);
-    cabTop.position.set(0.85, 2.84, -5.42);
+    const cabTop = new THREE.Mesh(new THREE.BoxGeometry(1.60, 0.12, 0.26), moldingMat);
+    cabTop.position.set(-4.45, 2.74, -5.42);
     this.roomGroup.add(cabTop);
 
     const spareShaftMat = new THREE.MeshStandardMaterial({ color: '#dfc196', roughness: 0.32 });
     const spareButtMat = new THREE.MeshStandardMaterial({ color: '#1b120e', roughness: 0.42 });
     for (let i = 0; i < 6; i++) {
-      const cx = 0.35 + i * 0.20;
+      const cx = -4.95 + i * 0.20;
       const butt = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.015, 0.68, 10), spareButtMat);
       butt.position.set(cx, 0.60, -5.40);
       const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.011, 0.88, 10), spareShaftMat);
@@ -510,8 +523,9 @@ export class BilliardsScene3D {
       this.roomGroup.add(butt, shaft);
     }
 
-    // 頂級私人紳士俱樂部酒館軟裝（全數精準擺放在玩家走動禁區 [-5.2,5.2]×[-4.1,4.1] 外緣，絕不阻擋走路！）
-    this.buildBistroSet(3.9, 4.35);
+    // 頂級私人紳士俱樂部酒館軟裝（首頁與實戰 100% 同場景，全數避開走動禁區！）
+    this.buildPersianRug();
+    this.buildBistroSet(-3.9, 3.95);
     this.buildWhiskeyBar();
     this.buildChesterfieldLounge();
     this.buildVipSpectatorSeats();
@@ -533,26 +547,26 @@ export class BilliardsScene3D {
     });
     const bulbMat = new THREE.MeshBasicMaterial({ color: '#fff7e0' });
 
-    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 2.02, 16), brassMat);
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 2.02, 16), brassMat);
     bar.rotation.z = Math.PI / 2;
-    bar.position.y = 2.68;
+    bar.position.y = 2.34;
     lampGroup.add(bar);
 
     // 橫桿兩端黃銅雕花圓球收尾
     for (const bx of [-1.02, 1.02]) {
-      const finial = new THREE.Mesh(new THREE.SphereGeometry(0.028, 12, 10), brassMat);
-      finial.position.set(bx, 2.68, 0);
+      const finial = new THREE.Mesh(new THREE.SphereGeometry(0.030, 12, 10), brassMat);
+      finial.position.set(bx, 2.34, 0);
       lampGroup.add(finial);
     }
 
-    // 雙條精雕黃銅鍊條垂掛至天花板座
+    // 雙條精雕黃銅鍊條垂掛至天花板座（降掛至標準球館高度 y = 2.23m，讓三頭經典墨綠黃銅吊燈霸氣冠頂入鏡！）
     for (const sx of [-0.72, 0.72]) {
-      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 1.25, 8), brassMat);
-      rod.position.set(sx, 3.30, 0);
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 1.50, 8), brassMat);
+      rod.position.set(sx, 3.09, 0);
       lampGroup.add(rod);
-      for (let k = 0; k < 10; k++) {
+      for (let k = 0; k < 14; k++) {
         const link = new THREE.Mesh(new THREE.TorusGeometry(0.015, 0.0038, 6, 12), brassMat);
-        link.position.set(sx, 2.74 + k * 0.105, 0);
+        link.position.set(sx, 2.40 + k * 0.102, 0);
         link.rotation.y = (k % 2) * (Math.PI / 2);
         lampGroup.add(link);
       }
@@ -567,46 +581,46 @@ export class BilliardsScene3D {
     beamCanvas.height = 256;
     const bctx = beamCanvas.getContext('2d');
     const bGrad = bctx.createLinearGradient(0, 0, 0, 256);
-    bGrad.addColorStop(0, 'rgba(255, 232, 195, 0.55)');
-    bGrad.addColorStop(0.28, 'rgba(255, 224, 180, 0.16)');
-    bGrad.addColorStop(0.68, 'rgba(255, 215, 165, 0.03)');
+    bGrad.addColorStop(0, 'rgba(255, 232, 195, 0.34)');
+    bGrad.addColorStop(0.28, 'rgba(255, 224, 180, 0.11)');
+    bGrad.addColorStop(0.68, 'rgba(255, 215, 165, 0.02)');
     bGrad.addColorStop(1, 'rgba(255, 215, 165, 0.0)');
     bctx.fillStyle = bGrad;
     bctx.fillRect(0, 0, 64, 256);
     const beamTex = new THREE.CanvasTexture(beamCanvas);
 
     for (const lx of [-0.76, 0, 0.76]) {
-      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.055, 0.055, 16), brassMat);
-      cap.position.set(lx, 2.66, 0);
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.058, 0.058, 16), brassMat);
+      cap.position.set(lx, 2.32, 0);
       lampGroup.add(cap);
 
-      const shade = new THREE.Mesh(new THREE.ConeGeometry(0.245, 0.165, 32, 1, true), shadeMat);
-      shade.position.set(lx, 2.57, 0);
+      const shade = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.175, 32, 1, true), shadeMat);
+      shade.position.set(lx, 2.23, 0);
       lampGroup.add(shade);
 
-      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.245, 0.009, 10, 32), brassMat);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.010, 10, 32), brassMat);
       rim.rotation.x = Math.PI / 2;
-      rim.position.set(lx, 2.49, 0);
+      rim.position.set(lx, 2.145, 0);
       lampGroup.add(rim);
 
       const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.048, 14, 14), bulbMat);
-      bulb.position.set(lx, 2.52, 0);
+      bulb.position.set(lx, 2.18, 0);
       lampGroup.add(bulb);
 
       // 極柔和羽化丁達爾暖光霧（無任何生硬幾何三角邊緣！）
       const cone = new THREE.Mesh(
-        new THREE.ConeGeometry(0.86, 1.35, 28, 1, true),
+        new THREE.ConeGeometry(0.84, 1.25, 28, 1, true),
         new THREE.MeshBasicMaterial({
           map: beamTex,
           color: '#ffebd0',
           transparent: true,
-          opacity: 0.14,
+          opacity: 0.095,
           side: THREE.DoubleSide,
           depthWrite: false,
           blending: THREE.AdditiveBlending
         })
       );
-      cone.position.set(lx, 1.82, 0);
+      cone.position.set(lx, 1.54, 0);
       lampGroup.add(cone);
     }
 
@@ -653,76 +667,192 @@ export class BilliardsScene3D {
   }
 
   /**
-   * 🔥 英式紳士俱樂部雕花壁爐與動態微搖曳爐火（位於遠側 -Z 牆金色「9」油畫正下方，在暗黑威士忌球館綻放溫暖壁爐光影！）
+   * 🏛 球桌下方古典暗紅金邊波斯織花地毯（與方案 A 俱樂部美學 1:1 呼應，讓實木地板層次更奢華！）
+   */
+  buildPersianRug() {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 384;
+    const ctx = c.getContext('2d');
+
+    ctx.fillStyle = '#381515';
+    ctx.fillRect(0, 0, 512, 384);
+
+    // 外圍暗金與墨藍古典織框
+    ctx.strokeStyle = '#9c783c';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(16, 16, 480, 352);
+    ctx.strokeStyle = '#1d1f2b';
+    ctx.lineWidth = 14;
+    ctx.strokeRect(32, 32, 448, 320);
+    ctx.strokeStyle = '#c49b52';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(46, 46, 420, 292);
+
+    // 經典對稱波斯菱紋與中央徽章
+    ctx.fillStyle = 'rgba(196, 155, 82, 0.24)';
+    ctx.beginPath();
+    ctx.moveTo(256, 78);
+    ctx.lineTo(392, 192);
+    ctx.lineTo(256, 306);
+    ctx.lineTo(120, 192);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(218, 178, 98, 0.45)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // 細緻毛織紋理雜訊
+    for (let y = 0; y < 384; y += 3) {
+      ctx.fillStyle = y % 6 === 0 ? 'rgba(0,0,0,0.12)' : 'rgba(255,220,170,0.03)';
+      ctx.fillRect(0, y, 512, 1.5);
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const rug = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.15, 3.45),
+      new THREE.MeshStandardMaterial({ map: tex, roughness: 0.94, metalness: 0.0 })
+    );
+    rug.rotation.x = -Math.PI / 2;
+    rug.position.set(0, 0.004, 0);
+    rug.receiveShadow = true;
+    this.roomGroup.add(rug);
+  }
+
+  createStoneFireplaceTexture() {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 512;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#1b1817';
+    ctx.fillRect(0, 0, 256, 512);
+    const tones = ['#3d3632', '#312b28', '#4a413b', '#282321', '#544a42', '#3a332e'];
+    const rowH = 26;
+    for (let row = 0; row < 20; row++) {
+      let x = (row % 2) * -28;
+      while (x < 256) {
+        const w = 44 + ((row * 17 + x * 7) % 38);
+        ctx.fillStyle = tones[(row * 5 + Math.abs(x)) % tones.length];
+        ctx.fillRect(x + 2, row * rowH + 2, w - 4, rowH - 4);
+        ctx.strokeStyle = 'rgba(255,225,185,0.08)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x + 3, row * rowH + 3, w - 6, rowH - 6);
+        x += w;
+      }
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    return tex;
+  }
+
+  /**
+   * 🔥 方案 A 頂天立地復古石砌煙囪壁爐（含胡桃木壁爐台、古董黃銅座鐘、雙燭台與動態搖曳旺火！）
    */
   buildClubFireplace() {
     const g = new THREE.Group();
-    g.position.set(3.60, 0, -5.32);
+    g.position.set(3.55, 0, -5.22);
 
     const walnutMat = new THREE.MeshPhysicalMaterial({ color: '#29150d', roughness: 0.30, clearcoat: 0.55 });
+    const stoneTex = this.createStoneFireplaceTexture();
+    const stoneMat = new THREE.MeshStandardMaterial({ map: stoneTex, roughness: 0.92, metalness: 0.04 });
     const marbleMat = new THREE.MeshPhysicalMaterial({ color: '#1b191a', roughness: 0.18, clearcoat: 0.85 });
     const brickMat = new THREE.MeshStandardMaterial({ color: '#3b1e16', roughness: 0.92 });
     const ironMat = new THREE.MeshStandardMaterial({ color: '#16171a', metalness: 0.85, roughness: 0.42 });
     const brassMat = new THREE.MeshStandardMaterial({ color: '#d4a64a', metalness: 0.88, roughness: 0.22 });
+    const candleGlow = new THREE.MeshBasicMaterial({ color: '#ffdf88' });
+
+    // 頂天立地復古毛石煙囪主體（從壁爐上方直抵天花板格子木樑！）
+    const chimney = new THREE.Mesh(new THREE.BoxGeometry(1.94, 2.52, 0.52), stoneMat);
+    chimney.position.set(0, 2.74, -0.06);
+    chimney.receiveShadow = true;
+    g.add(chimney);
 
     // 大理石爐台底座
-    const hearth = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.08, 0.62), marbleMat);
-    hearth.position.set(0, 0.04, 0.14);
+    const hearth = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.09, 0.68), marbleMat);
+    hearth.position.set(0, 0.045, 0.16);
     hearth.receiveShadow = true;
     g.add(hearth);
 
-    // 雕花胡桃木壁爐左右立柱與頂部壁爐架（Mantel）
-    for (const px of [-0.72, 0.72]) {
-      const col = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.38, 0.44), walnutMat);
-      col.position.set(px, 0.73, 0);
-      g.add(col);
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.08, 0.48), walnutMat);
-      cap.position.set(px, 1.40, 0.02);
-      g.add(cap);
+    // 石砌＋雕花胡桃木壁爐左右立柱與厚實壁爐架（Mantel）
+    for (const px of [-0.78, 0.78]) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.34, 1.42, 0.48), stoneMat);
+      col.position.set(px, 0.75, 0);
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(0.10, 1.40, 0.52), walnutMat);
+      trim.position.set(px + (px < 0 ? -0.15 : 0.15), 0.74, 0.02);
+      g.add(col, trim);
     }
-    const header = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.24, 0.46), walnutMat);
-    header.position.set(0, 1.30, 0.01);
-    const mantel = new THREE.Mesh(new THREE.BoxGeometry(1.90, 0.085, 0.56), walnutMat);
-    mantel.position.set(0, 1.48, 0.04);
-    const brassTrim = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.024, 0.025), brassMat);
-    brassTrim.position.set(0, 1.18, 0.24);
+    const header = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.26, 0.50), walnutMat);
+    header.position.set(0, 1.34, 0.01);
+    const mantel = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.10, 0.60), walnutMat);
+    mantel.position.set(0, 1.50, 0.05);
+    const brassTrim = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.024, 0.025), brassMat);
+    brassTrim.position.set(0, 1.21, 0.26);
     g.add(header, mantel, brassTrim);
 
+    // 壁爐架上的英式古董拱頂座鐘 ＋ 左右黃銅蠟燭台（1:1 呼應方案 A 參考圖細節！）
+    const clockBody = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 0.10, 16), walnutMat);
+    clockBody.rotation.x = Math.PI / 2;
+    clockBody.position.set(0, 1.66, 0.16);
+    const clockFace = new THREE.Mesh(
+      new THREE.CircleGeometry(0.085, 18),
+      new THREE.MeshBasicMaterial({ color: '#f4e6c8' })
+    );
+    clockFace.position.set(0, 1.66, 0.215);
+    const clockRim = new THREE.Mesh(new THREE.TorusGeometry(0.088, 0.008, 8, 20), brassMat);
+    clockRim.position.set(0, 1.66, 0.215);
+    g.add(clockBody, clockFace, clockRim);
+
+    for (const cx of [-0.68, 0.68]) {
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.045, 0.16, 12), brassMat);
+      base.position.set(cx, 1.63, 0.16);
+      const wax = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.014, 0.015, 0.14, 10),
+        new THREE.MeshStandardMaterial({ color: '#f3ebd8', roughness: 0.7 })
+      );
+      wax.position.set(cx, 1.77, 0.16);
+      const wick = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.042, 8), candleGlow);
+      wick.position.set(cx, 1.86, 0.16);
+      g.add(base, wax, wick);
+    }
+
     // 內部紅磚耐火爐膛與鑄鐵柴火架
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(1.20, 1.12, 0.08), brickMat);
-    backWall.position.set(0, 0.64, -0.16);
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(1.24, 1.15, 0.08), brickMat);
+    backWall.position.set(0, 0.64, -0.18);
     const emberBed = new THREE.Mesh(
-      new THREE.BoxGeometry(0.92, 0.06, 0.28),
+      new THREE.BoxGeometry(0.96, 0.06, 0.30),
       new THREE.MeshBasicMaterial({ color: '#ff5a1f' })
     );
     emberBed.position.set(0, 0.12, 0.02);
     g.add(backWall, emberBed);
 
     // 兩根炙紅原木柴薪＋鑄鐵爐柵
-    const logMat = new THREE.MeshStandardMaterial({ color: '#24140d', roughness: 0.95, emissive: '#6e1e08', emissiveIntensity: 0.55 });
+    const logMat = new THREE.MeshStandardMaterial({ color: '#24140d', roughness: 0.95, emissive: '#6e1e08', emissiveIntensity: 0.62 });
     for (const [lx, ry, rz] of [[-0.08, 0.22, 0.06], [0.10, -0.30, -0.05]]) {
-      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.64, 10), logMat);
+      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.068, 0.68, 10), logMat);
       log.rotation.z = Math.PI / 2 + rz;
       log.rotation.y = ry;
-      log.position.set(lx, 0.21, 0.04);
+      log.position.set(lx, 0.22, 0.04);
       g.add(log);
     }
     for (let i = -3; i <= 3; i++) {
-      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.36, 8), ironMat);
-      bar.position.set(i * 0.13, 0.24, 0.22);
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.38, 8), ironMat);
+      bar.position.set(i * 0.135, 0.25, 0.23);
       g.add(bar);
     }
-    const fenderRail = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.025, 0.025), brassMat);
-    fenderRail.position.set(0, 0.42, 0.22);
+    const fenderRail = new THREE.Mesh(new THREE.BoxGeometry(1.10, 0.025, 0.025), brassMat);
+    fenderRail.position.set(0, 0.44, 0.23);
     g.add(fenderRail);
 
-    // 三層動態柔光火焰舌（在 render() 中以非同步正弦搖曳，極致真實氛圍且零效能負擔！）
+    // 四層動態柔光旺盛爐火舌（在 render() 中搖曳生輝！）
     this.fireplaceFlames = [];
     const flameSpecs = [
-      { x: -0.14, h: 0.34, r: 0.11, col: '#ff6a1a', phase: 0.0 },
-      { x:  0.02, h: 0.44, r: 0.13, col: '#ff9d2e', phase: 1.7 },
-      { x:  0.16, h: 0.30, r: 0.10, col: '#ff5214', phase: 3.1 },
-      { x:  0.00, h: 0.26, r: 0.07, col: '#ffe27a', phase: 0.9 }
+      { x: -0.17, h: 0.40, r: 0.13, col: '#ff6a1a', phase: 0.0 },
+      { x:  0.02, h: 0.52, r: 0.15, col: '#ff9d2e', phase: 1.7 },
+      { x:  0.18, h: 0.36, r: 0.12, col: '#ff5214', phase: 3.1 },
+      { x:  0.00, h: 0.30, r: 0.08, col: '#ffe582', phase: 0.9 }
     ];
     for (const f of flameSpecs) {
       const mesh = new THREE.Mesh(
@@ -730,20 +860,20 @@ export class BilliardsScene3D {
         new THREE.MeshBasicMaterial({
           color: f.col,
           transparent: true,
-          opacity: 0.88,
+          opacity: 0.90,
           blending: THREE.AdditiveBlending,
           depthWrite: false
         })
       );
-      mesh.position.set(f.x, 0.22 + f.h * 0.5, 0.03);
-      mesh.userData = { baseY: 0.22 + f.h * 0.5, baseX: f.x, phase: f.phase };
+      mesh.position.set(f.x, 0.23 + f.h * 0.5, 0.04);
+      mesh.userData = { baseY: 0.23 + f.h * 0.5, baseX: f.x, phase: f.phase };
       this.fireplaceFlames.push(mesh);
       g.add(mesh);
     }
 
-    // 壁爐暖橘點光源（隨火焰微閃，灑在右側地板與胡桃木邊框上！）
-    this.fireplaceLight = new THREE.PointLight('#ff7b29', 2.4, 8.2, 1.5);
-    this.fireplaceLight.position.set(0, 0.62, 0.52);
+    // 壁爐暖橘點光源（隨火焰微閃，映照在主角西裝背緣、VIP 沙發與波斯地毯上！）
+    this.fireplaceLight = new THREE.PointLight('#ff7e2e', 2.8, 9.2, 1.45);
+    this.fireplaceLight.position.set(0, 0.72, 0.62);
     g.add(this.fireplaceLight);
 
     this.fireplaceGroup = g;
@@ -787,14 +917,14 @@ export class BilliardsScene3D {
       new THREE.BoxGeometry(5.6, 2.75, 0.16),
       new THREE.MeshPhysicalMaterial({ color: '#0c1833', roughness: 0.55, metalness: 0.25, clearcoat: 0.2 })
     );
-    stageWall.position.set(-2.35, 1.42, -5.36);
+    stageWall.position.set(2.35, 1.42, -5.36);
     g.add(stageWall);
 
     const banner = new THREE.Mesh(
       new THREE.PlaneGeometry(5.1, 0.92),
       new THREE.MeshBasicMaterial({ map: bTex })
     );
-    banner.position.set(-2.35, 2.18, -5.24);
+    banner.position.set(2.35, 2.18, -5.24);
     g.add(banner);
 
     // 左牆同步掛載世錦賽劇院發光副看板（首頁展示舞台與側拍都能一眼看到克魯斯堡藍金賽事氛圍！）
@@ -987,7 +1117,9 @@ export class BilliardsScene3D {
    */
   buildWhiskeyBar() {
     const g = new THREE.Group();
-    g.position.set(-2.95, 0, -5.08);
+    // 沿右側 +X 牆面佈置（x = 6.56, z = -2.75，面向 -X），1:1 還原方案 A 右側 VIP 雅座後方發光琥珀威士忌酒牆！
+    g.position.set(6.56, 0, -2.75);
+    g.rotation.y = -Math.PI / 2;
 
     const barWoodMat = new THREE.MeshPhysicalMaterial({ color: '#29160e', roughness: 0.32, clearcoat: 0.55 });
     const counterTopMat = new THREE.MeshPhysicalMaterial({ color: '#3b2216', roughness: 0.18, clearcoat: 0.85 });
@@ -1059,16 +1191,16 @@ export class BilliardsScene3D {
       }
     }
 
-    // 前置實木吧台櫃檯＋黃銅腳踏桿＋3 張復古真皮吧台高腳椅
-    const counter = new THREE.Mesh(new THREE.BoxGeometry(3.6, 1.02, 0.48), barWoodMat);
-    counter.position.set(0, 0.51, 0.34);
+    // 前置實木吧台櫃檯＋黃銅腳踏桿＋3 張復古真皮吧台高腳椅（緊湊貼牆預留充裕 VIP 雅座走道）
+    const counter = new THREE.Mesh(new THREE.BoxGeometry(3.6, 1.02, 0.42), barWoodMat);
+    counter.position.set(0, 0.51, 0.14);
     counter.castShadow = true;
     counter.receiveShadow = true;
-    const counterTop = new THREE.Mesh(new THREE.BoxGeometry(3.72, 0.055, 0.56), counterTopMat);
-    counterTop.position.set(0, 1.045, 0.34);
+    const counterTop = new THREE.Mesh(new THREE.BoxGeometry(3.72, 0.055, 0.50), counterTopMat);
+    counterTop.position.set(0, 1.045, 0.14);
     const footRail = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 3.5, 12), brassMat);
     footRail.rotation.z = Math.PI / 2;
-    footRail.position.set(0, 0.18, 0.64);
+    footRail.position.set(0, 0.18, 0.40);
     g.add(counter, counterTop, footRail);
 
     // 吧台水晶醒酒器與威士忌杯
@@ -1076,12 +1208,12 @@ export class BilliardsScene3D {
       color: '#f5b041', roughness: 0.06, clearcoat: 1.0, transparent: true, opacity: 0.85
     });
     const decanter = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.16, 0.11), crystalMat);
-    decanter.position.set(-0.6, 1.15, 0.36);
+    decanter.position.set(-0.6, 1.15, 0.16);
     g.add(decanter);
 
     for (const sx of [-1.15, 0, 1.15]) {
       const stool = new THREE.Group();
-      stool.position.set(sx, 0, 0.82);
+      stool.position.set(sx, 0, 0.56);
       const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.17, 0.075, 18), leatherMat);
       seat.position.y = 0.74;
       const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.028, 0.70, 10), brassMat);
@@ -1155,14 +1287,14 @@ export class BilliardsScene3D {
   }
 
   /**
-   * 建造 4 張頂級切斯特菲爾德真皮 VIP 觀賽單人沙發椅與圓形胡桃木邊桌（對應 4 位現場觀眾的專屬座位，面朝球桌中心！）
+   * 建造 4 張頂級切斯特菲爾德真皮 VIP 觀賽單人沙發椅（1:1 還原方案 A 右後方酒館 VIP 雙人雅座＋中央壁爐旁沙發！）
    */
   buildVipSpectatorSeats() {
     const seats = [
-      { x: -3.25, z: -2.65, sideTable: true },
-      { x: -1.15, z: -2.95, sideTable: false },
-      { x:  2.55, z: -2.85, sideTable: true },
-      { x: -3.65, z:  2.05, sideTable: true }
+      { x:  4.82, z: -2.25, yaw:  1.05, sideTable: false }, // Olivia（右後方 VIP 雅座，與 Marcus 圍坐酒桌並看球！）
+      { x:  5.32, z: -1.18, yaw: -2.45, sideTable: false }, // Marcus（抽雪茄紳士 VIP，緊鄰共享酒桌與背光威士忌酒牆！）
+      { x:  1.55, z: -3.55, yaw:  1.68, sideTable: true },  // Daniel（坐於後中石砌壁爐左側切斯特菲爾德真皮沙發！）
+      { x: -3.35, z: -2.35, yaw:  0.72, sideTable: true }   // Kenji（左側包廂觀戰席！）
     ];
 
     const leatherMat = new THREE.MeshPhysicalMaterial({
@@ -1187,11 +1319,33 @@ export class BilliardsScene3D {
       color: '#f2b84b', roughness: 0.08, clearcoat: 1.0, transparent: true, opacity: 0.82
     });
 
+    // 右側 VIP 雙人雅座共享胡桃木小圓酒桌（擺放兩杯琥珀威士忌與黃銅雪茄灰缸！）
+    const loungeTbl = new THREE.Group();
+    loungeTbl.position.set(4.78, 0, -1.48);
+    const ltTop = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.036, 24), walnutMat);
+    ltTop.position.y = 0.55;
+    const ltRim = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.008, 8, 28), brassMat);
+    ltRim.rotation.x = Math.PI / 2;
+    ltRim.position.y = 0.55;
+    const ltStem = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.032, 0.53, 12), brassMat);
+    ltStem.position.y = 0.27;
+    const ltBase = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.20, 0.028, 20), walnutMat);
+    ltBase.position.y = 0.014;
+    for (const [gx, gz] of [[-0.09, -0.07], [0.10, 0.08]]) {
+      const drink = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.028, 0.090, 14), glassMat);
+      drink.position.set(gx, 0.615, gz);
+      loungeTbl.add(drink);
+    }
+    const ashtray = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.048, 0.022, 16), brassMat);
+    ashtray.position.set(0.03, 0.58, -0.09);
+    loungeTbl.add(ltTop, ltRim, ltStem, ltBase, ashtray);
+    this.roomGroup.add(loungeTbl);
+
     for (const sp of seats) {
-      const yaw = Math.atan2(-sp.z, -sp.x);
+      const yaw = sp.yaw ?? Math.atan2(-sp.z, -sp.x);
       const chair = new THREE.Group();
       chair.position.set(sp.x, 0, sp.z);
-      chair.rotation.y = -yaw; // 座椅局部 +X 精準面朝球桌中心 (0, 0)！
+      chair.rotation.y = -yaw;
 
       // 4 支錐形胡桃木椅腳＋黃銅腳套
       for (const lx of [-0.24, 0.24]) {
@@ -1239,14 +1393,15 @@ export class BilliardsScene3D {
       }
       chair.add(backGroup);
 
-      // 雙側真皮捲曲扶手（頂高 Y = 0.65m）＋前緣黃銅鉚釘飾條
+      // 雙側真皮捲曲扶手（頂高 Y = 0.65m）＋低調復古青銅扶手飾扣（避免高光泛白！）
+      const bronzeCapMat = new THREE.MeshStandardMaterial({ color: '#5c4120', metalness: 0.55, roughness: 0.52 });
       for (const sz of [-0.33, 0.33]) {
         const armSide = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.30, 0.10), leatherMat);
         armSide.position.set(0.02, 0.46, sz);
         const armRoll = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.062, 0.58, 14), leatherMat);
         armRoll.rotation.z = Math.PI / 2;
         armRoll.position.set(0.03, 0.61, sz);
-        const armCap = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.012, 14), brassMat);
+        const armCap = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.010, 14), bronzeCapMat);
         armCap.rotation.z = Math.PI / 2;
         armCap.position.set(0.32, 0.61, sz);
         chair.add(armSide, armRoll, armCap);
@@ -1282,9 +1437,9 @@ export class BilliardsScene3D {
     const woodMat = new THREE.MeshPhysicalMaterial({ color: '#2e1910', roughness: 0.34, clearcoat: 0.45 });
     const brassMat = new THREE.MeshStandardMaterial({ color: '#d4a64a', metalness: 0.88, roughness: 0.22 });
 
-    // 1. +X 牆面復古木質黃銅滑軌司諾克／撞球記分板（x = 6.88）
+    // 1. +X 牆面復古木質黃銅滑軌司諾克／撞球記分板（x = 6.88，避開右後背光威士忌酒牆！）
     const sb = new THREE.Group();
-    sb.position.set(6.88, 1.98, -0.45);
+    sb.position.set(6.88, 1.98, 1.85);
     sb.rotation.y = -Math.PI / 2;
     const sbBack = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.58, 0.06), woodMat);
     sb.add(sbBack);
@@ -1304,7 +1459,7 @@ export class BilliardsScene3D {
 
     // 2. +X 牆面懸掛式手工實木開球三角框
     const triGroup = new THREE.Group();
-    triGroup.position.set(6.88, 1.88, 1.05);
+    triGroup.position.set(6.88, 1.88, 3.25);
     triGroup.rotation.y = -Math.PI / 2;
     const triPts = [
       new THREE.Vector3(0, 0.22, 0),
@@ -1358,7 +1513,7 @@ export class BilliardsScene3D {
     };
 
     const paintings = [
-      { pos: [3.6, 2.38, -5.50], rotY: 0, label: '9', col: '#eab308' },
+      { pos: [-1.10, 2.32, -5.50], rotY: 0, label: '9', col: '#eab308' },
       { pos: [0, 2.38, 5.50], rotY: Math.PI, label: '8', col: '#1c1d22' },
       { pos: [-6.90, 2.38, 0], rotY: Math.PI / 2, label: '147', col: '#991b1b' }
     ];
@@ -4283,6 +4438,77 @@ export class BilliardsScene3D {
     this.avatarManager.triggerAudienceCheer?.(kind);
   }
 
+  /**
+   * 🚬 建立柔邊多層 3D 抽菸飄散煙霧貼圖與即時吐煙粒子系統
+   */
+  createSmokeTexture() {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, 128, 128);
+    const puffs = [
+      [64, 64, 52, 0.34],
+      [48, 54, 34, 0.22],
+      [80, 58, 32, 0.22],
+      [62, 46, 28, 0.18]
+    ];
+    for (const [x, y, r, a] of puffs) {
+      const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+      g.addColorStop(0, `rgba(235, 240, 248, ${a})`);
+      g.addColorStop(0.55, `rgba(215, 224, 236, ${a * 0.45})`);
+      g.addColorStop(1, 'rgba(200, 210, 225, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  spawnSmokePuff(worldPos, dirVec = null, opts = {}) {
+    if (this.smokePuffs.length > 48) return;
+    const mat = new THREE.SpriteMaterial({
+      map: this.smokeTexture,
+      transparent: true,
+      opacity: opts.opacity ?? 0.36,
+      depthWrite: false,
+      color: opts.color || '#e5ecf5'
+    });
+    const sp = new THREE.Sprite(mat);
+    sp.position.copy(worldPos);
+    const startScale = opts.scale ?? 0.065;
+    sp.scale.set(startScale, startScale, 1);
+    this.fxGroup.add(sp);
+    const d = dirVec || new THREE.Vector3(0, 1, 0);
+    this.smokePuffs.push({
+      sprite: sp,
+      vx: d.x * (opts.speed ?? 0.26) + (Math.random() - 0.5) * 0.05,
+      vy: Math.max(0.08, d.y * (opts.speed ?? 0.26) + 0.14),
+      vz: d.z * (opts.speed ?? 0.26) + (Math.random() - 0.5) * 0.05,
+      t: 0,
+      life: opts.life ?? 2.35,
+      startScale,
+      maxScale: opts.maxScale ?? 0.34,
+      baseOp: opts.opacity ?? 0.36,
+      swayPhase: Math.random() * Math.PI * 2
+    });
+  }
+
+  /**
+   * 🎱 首頁實景舞台展示擺球（在首頁就呈現滿桌亮面彩球與白母球，1:1 還原方案 A 電影級首頁！）
+   */
+  showHomeDisplayRack(modeId = 'nineball') {
+    const rackBalls = setupRack(modeId || 'nineball');
+    this.syncBalls(rackBalls, modeId || 'nineball', true);
+  }
+
+  triggerAvatarSmoke(memberId) {
+    this.avatarManager.triggerSmoke?.(memberId);
+  }
+
   triggerAvatarChalkRub(memberId) {
     this.avatarManager.triggerChalkRub?.(memberId);
   }
@@ -4574,7 +4800,11 @@ export class BilliardsScene3D {
         ? this.avatarManager.avatars.get(this.avatarContext.shooterId)
         : null;
       const shooterBusyGesture = Boolean(
-        activeShooterAv && ((activeShooterAv.taunt?.timer || 0) > 0 || (activeShooterAv.chalkRubTimer || 0) > 0)
+        activeShooterAv && (
+          (activeShooterAv.taunt?.timer || 0) > 0 ||
+          (activeShooterAv.chalkRubTimer || 0) > 0 ||
+          (activeShooterAv.smokeTimer || 0) > 0
+        )
       );
       if (shooterBusyGesture) {
         this.cueGroup.visible = false;
@@ -4745,6 +4975,30 @@ export class BilliardsScene3D {
       }
     }
 
+    // 5.25 更新 3D 抽菸／雪茄飄散煙霧粒子（往斜上方自然擴散捲曲消散！）
+    for (let i = this.smokePuffs.length - 1; i >= 0; i--) {
+      const s = this.smokePuffs[i];
+      s.t += clampedDt;
+      if (s.t >= s.life) {
+        this.fxGroup.remove(s.sprite);
+        s.sprite.material.dispose();
+        this.smokePuffs.splice(i, 1);
+      } else {
+        const u = s.t / s.life;
+        s.vx *= Math.pow(0.28, clampedDt);
+        s.vz *= Math.pow(0.28, clampedDt);
+        s.vy = Math.min(0.28, s.vy + 0.04 * clampedDt);
+        s.sprite.position.x += (s.vx + Math.sin(s.t * 2.4 + s.swayPhase) * 0.04) * clampedDt;
+        s.sprite.position.y += s.vy * clampedDt;
+        s.sprite.position.z += (s.vz + Math.cos(s.t * 2.1 + s.swayPhase) * 0.04) * clampedDt;
+        const sc = s.startScale + (s.maxScale - s.startScale) * Math.pow(u, 0.72);
+        s.sprite.scale.set(sc, sc, 1);
+        const fadeIn = Math.min(1, u * 5.0);
+        const fadeOut = Math.pow(1 - u, 1.35);
+        s.sprite.material.opacity = s.baseOp * fadeIn * fadeOut;
+      }
+    }
+
     // 5.5 動態壁爐暖火搖曳動畫（僅在暗黑威士忌俱樂部開啟，呈現溫潤真實的爐火光影！）
     if (this.fireplaceGroup?.visible && this.fireplaceFlames) {
       const ft = performance.now() * 0.0085;
@@ -4779,7 +5033,9 @@ export class BilliardsScene3D {
         cueAnchor,
         hoverPlacePos: this.hoverPlacePos,
         cameraPos: this.camera.position,
-        tauntPreviewId: this.tauntPreview.active ? this.tauntPreview.memberId : null
+        tauntPreviewId: this.tauntPreview.active ? this.tauntPreview.memberId : null,
+        venueTheme: this.venueTheme,
+        spawnSmoke: (pos, dir, opts) => this.spawnSmokePuff(pos, dir, opts)
       });
     }
 
@@ -4981,15 +5237,14 @@ export class BilliardsScene3D {
         );
       }
     } else if (this.cameraMode === 'home_showcase') {
-      // 3A 首頁沉浸舞台視角：將 3D 球桌與換裝紳士穩穩鎖在右側 60% 黃金構圖區，絕不被左側毛玻璃選單遮擋或飄出畫面！
-      const yaw = 0.66 + Math.sin(performance.now() * 0.00025) * 0.055;
-      const dist = 3.55;
+      // 方案 A 1:1 電影級首頁構圖：完整冠頂呈現三頭墨綠黃銅吊燈、紅呢球桌與擺球、右側單手持桿帥氣紳士，背景盡收石砌壁爐、背光威士忌酒牆與抽雪茄 VIP 雅座！
+      const sway = Math.sin(performance.now() * 0.00028);
       desiredPos.set(
-        Math.cos(yaw) * dist + 0.32,
-        TABLE_SURFACE_Y + 1.15,
-        Math.sin(yaw) * dist + 0.38
+        -1.22 + sway * 0.05,
+        TABLE_SURFACE_Y + 0.84,
+        2.68 + Math.cos(performance.now() * 0.00022) * 0.04
       );
-      desiredTarget.set(-0.34, TABLE_SURFACE_Y + 0.24, 0.04);
+      desiredTarget.set(0.18, TABLE_SURFACE_Y + 0.36, -0.25);
     } else {
       // 3D 自由軌道視角
       const clampedPitch = Math.max(0.18, Math.min(1.42, this.orbitPitch));

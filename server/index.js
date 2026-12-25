@@ -199,6 +199,10 @@ export function createServer({ port = Number(process.env.PORT) || 3000 } = {}) {
       roomManager.triggerTaunt(socket, payload);
     });
 
+    socket.on('avatar_smoke', () => {
+      roomManager.triggerSmoke(socket);
+    });
+
     socket.on('disconnect', () => {
       roomManager.leaveCurrentRoom(socket);
     });

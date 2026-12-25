@@ -9,12 +9,21 @@ export class UIController {
   constructor(callbacks) {
     this.cb = callbacks;
     this.el = {
-      // 大廳畫面（3A 左側毛玻璃選單＋衣櫃分頁＋發光膠囊）
+      // 大廳畫面（方案 A：Pure Pool 極簡電影左列導覽＋精簡聚焦子面板）
       homeOverlay: document.getElementById('home-overlay'),
-      tabHomePlay: document.getElementById('tab-home-play'),
-      tabHomeWardrobe: document.getElementById('tab-home-wardrobe'),
-      paneHomePlay: document.getElementById('pane-home-play'),
+      homeMainNav: document.getElementById('home-main-nav'),
+      homeNavItems: document.querySelectorAll('.pure-nav-item[data-subpanel]'),
+      navHomeCareer: document.getElementById('nav-home-career'),
+      homeSubpanel: document.getElementById('home-subpanel'),
+      btnSubpanelBack: document.getElementById('btn-subpanel-back'),
+      subpanelTitle: document.getElementById('subpanel-title'),
+      subMatchShared: document.getElementById('sub-match-shared'),
+      subRulesStack: document.getElementById('sub-rules-stack'),
+      subPaneAI: document.getElementById('sub-pane-ai'),
+      subPaneOnline: document.getElementById('sub-pane-online'),
+      subPanePractice: document.getElementById('sub-pane-practice'),
       paneHomeWardrobe: document.getElementById('pane-home-wardrobe'),
+      homeStageCaption: document.getElementById('home-stage-caption'),
       playerNameInput: document.getElementById('player-name-input'),
       player2NameInput: document.getElementById('player2-name-input'),
       player2Row: document.getElementById('player2-row'),
@@ -121,6 +130,7 @@ export class UIController {
       btnTaunt: document.getElementById('btn-taunt'),
       tauntPopover: document.getElementById('taunt-popover'),
       tauntOptBtns: document.querySelectorAll('.taunt-opt'),
+      btnSmoke: document.getElementById('btn-smoke'),
       btnChalkRub: document.getElementById('btn-chalk-rub'),
       chalkPctPill: document.getElementById('chalk-pct-pill'),
       btnChalkToss: document.getElementById('btn-chalk-toss'),
@@ -246,26 +256,58 @@ export class UIController {
   }
 
   bindEvents() {
-    // 3A 首頁左側分頁（開局對戰 ↔ 紳士衣櫃即時 3D 換裝）
-    this.el.tabHomePlay?.addEventListener('click', () => {
-      this.el.tabHomePlay.classList.add('active');
-      this.el.tabHomeWardrobe?.classList.remove('active');
-      this.el.paneHomePlay?.classList.remove('hidden');
-      this.el.paneHomeWardrobe?.classList.add('hidden');
+    // 方案 A：Pure Pool 極簡左列主選單 → 點擊任一項平滑展開精簡子面板，點返回或按 Esc 恢復純淨首頁！
+    const SUB_TITLES = {
+      ai: '▶ AI 單人對戰',
+      online: '🌐 線上多人連線',
+      practice: '🎯 練習與 18 關殘局',
+      wardrobe: '👔 紳士衣櫃與球館'
+    };
+    const openSubpanel = (key) => {
+      this.activeSubpanel = key;
+      this.el.homeNavItems.forEach(b => b.classList.toggle('active', b.dataset.subpanel === key));
+      this.el.homeMainNav?.classList.add('hidden');
+      this.el.homeSubpanel?.classList.remove('hidden');
+      if (this.el.subpanelTitle) this.el.subpanelTitle.textContent = SUB_TITLES[key] || '';
+      const isWardrobe = key === 'wardrobe';
+      this.el.subMatchShared?.classList.toggle('hidden', isWardrobe);
+      this.el.subRulesStack?.classList.toggle('hidden', isWardrobe || key === 'practice');
+      this.el.subPaneAI?.classList.toggle('hidden', key !== 'ai');
+      this.el.subPaneOnline?.classList.toggle('hidden', key !== 'online');
+      this.el.subPanePractice?.classList.toggle('hidden', key !== 'practice');
+      this.el.paneHomeWardrobe?.classList.toggle('hidden', !isWardrobe);
+    };
+    const closeSubpanel = () => {
+      this.activeSubpanel = null;
+      this.el.homeSubpanel?.classList.add('hidden');
+      this.el.homeMainNav?.classList.remove('hidden');
+    };
+    this.openHomeSubpanel = openSubpanel;
+    this.closeHomeSubpanel = closeSubpanel;
+
+    this.el.homeNavItems.forEach((btn) => {
+      btn.addEventListener('click', () => openSubpanel(btn.dataset.subpanel));
+      btn.addEventListener('mouseenter', () => {
+        this.el.homeNavItems.forEach(b => b.classList.toggle('active', b === btn));
+      });
     });
-    this.el.tabHomeWardrobe?.addEventListener('click', () => {
-      this.el.tabHomeWardrobe.classList.add('active');
-      this.el.tabHomePlay?.classList.remove('active');
-      this.el.paneHomeWardrobe?.classList.remove('hidden');
-      this.el.paneHomePlay?.classList.add('hidden');
+    this.el.btnSubpanelBack?.addEventListener('click', closeSubpanel);
+    this.el.navHomeCareer?.addEventListener('click', () => {
+      this.cb.onOpenCareer?.();
+      this.el.careerModal?.classList.remove('hidden');
+    });
+    this.el.playerNameInput?.addEventListener('input', () => {
+      this.el.playerNameInput.dataset.edited = '1';
+      this.refreshHomeStageCaption();
     });
 
-    // 模式卡片選擇（點擊同時即時切換右側 3D 實景球桌！）
+    // 模式卡片選擇（點擊同時即時切換右側 3D 實景球桌與桌面擺球！）
     this.el.modeCards.forEach((card) => {
       card.addEventListener('click', () => {
         this.el.modeCards.forEach(c => c.classList.remove('active'));
         card.classList.add('active');
         this.selectedMode = card.dataset.mode;
+        this.refreshHomeStageCaption();
         this.cb.onHomeModePreview?.(this.selectedMode);
       });
     });
@@ -484,6 +526,10 @@ export class UIController {
       if (!this.el.tauntPopover.classList.contains('hidden') && !e.target.closest('.taunt-menu-wrap')) {
         this.el.tauntPopover.classList.add('hidden');
       }
+    });
+    this.el.btnSmoke?.addEventListener('click', () => {
+      this.cb.onSmoke?.();
+      this.el.btnSmoke.blur();
     });
     this.el.btnChalkRub.addEventListener('click', () => {
       this.cb.onChalkRub();
@@ -953,9 +999,11 @@ export class UIController {
     syncSeg(this.el.segFeltTheme, prefs.feltTheme);
     syncSeg(this.el.segVenueTheme, prefs.venueTheme || 'whiskey');
     syncSeg(this.el.segCueballStyle, prefs.cueBallStyle || 'pro_dots');
+    this.selectedVenueTheme = prefs.venueTheme || 'whiskey';
     if (prefs.playerName && !this.el.playerNameInput.dataset.edited) {
       this.el.playerNameInput.value = prefs.playerName;
     }
+    this.refreshHomeStageCaption();
 
     this.el.setMouseSens.value = String(prefs.mouseSens);
     this.el.valMouseSens.textContent = `${Number(prefs.mouseSens).toFixed(1)}×`;
@@ -1451,13 +1499,32 @@ export class UIController {
   /**
    * 🏆 渲染個人生涯數據殿堂、段位進度與俱樂部勝率排行榜（本地＋線上即時合併！）
    */
+  refreshHomeStageCaption() {
+    if (!this.el.homeStageCaption) return;
+    const venueNames = {
+      whiskey: '🥃 暗黑威士忌俱樂部',
+      crucible: '🏆 英國世錦賽劇院',
+      loft: '☀️ 紐約午後陽光閣樓'
+    };
+    const modeNames = {
+      nineball: '美式九號球',
+      eightball: '中式黑八',
+      snooker6: '司諾克 6 紅球',
+      snooker15: '司諾克 15 紅球'
+    };
+    const vTxt = venueNames[this.selectedVenueTheme || 'whiskey'] || venueNames.whiskey;
+    const mTxt = modeNames[this.selectedMode || 'nineball'] || '美式九號球';
+    this.el.homeStageCaption.textContent = `${vTxt} · ${mTxt}`;
+  }
+
   updateCareerUI(career, leaderboard = []) {
     this.latestCareer = career;
     this.latestLeaderboard = leaderboard;
     const rank = getRankInfo(career);
 
     if (this.el.btnHomeCareer) {
-      this.el.btnHomeCareer.textContent = `${rank.tier.icon} ${rank.tier.name} · 生涯`;
+      const pName = this.el.playerNameInput?.value?.trim() || career?.name || '球手 1';
+      this.el.btnHomeCareer.textContent = `${rank.tier.icon} ${rank.tier.name} · ${pName}`;
     }
 
     if (this.el.careerMePane && career) {

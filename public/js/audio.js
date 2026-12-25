@@ -536,6 +536,69 @@ export class SoundEngine {
   }
 
   /**
+   * 🚬 3D 紳士抽菸專屬音效（清脆打火機點火咔噠聲 → 溫潤細膩吸氣燃紙聲 → 慵懶呼氣吐煙氣流聲！）
+   */
+  playSmokeSound() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // 1. 金屬打火機清脆咔噠聲
+    const clickOsc = ctx.createOscillator();
+    clickOsc.type = 'triangle';
+    clickOsc.frequency.setValueAtTime(2600, now);
+    clickOsc.frequency.exponentialRampToValueAtTime(980, now + 0.028);
+    const cg = ctx.createGain();
+    cg.gain.setValueAtTime(0.16, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+    clickOsc.connect(cg).connect(this.sfxBus || ctx.destination);
+    clickOsc.start(now);
+    clickOsc.stop(now + 0.036);
+
+    // 2. 細膩吸氣菸頭燃紙微嘶聲 (0.25s - 1.10s)
+    const inhDur = 0.85;
+    const inhBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * inhDur), ctx.sampleRate);
+    const id = inhBuf.getChannelData(0);
+    for (let i = 0; i < id.length; i++) {
+      const u = i / id.length;
+      const crackle = Math.random() < 0.012 ? 2.4 : 0.7;
+      id[i] = (Math.random() * 2 - 1) * Math.sin(u * Math.PI) * crackle;
+    }
+    const inhSrc = ctx.createBufferSource();
+    inhSrc.buffer = inhBuf;
+    const inhBp = ctx.createBiquadFilter();
+    inhBp.type = 'bandpass';
+    inhBp.frequency.setValueAtTime(2400, now + 0.25);
+    inhBp.Q.setValueAtTime(1.8, now + 0.25);
+    const inhG = ctx.createGain();
+    inhG.gain.setValueAtTime(0.055, now + 0.25);
+    inhG.gain.exponentialRampToValueAtTime(0.001, now + 0.25 + inhDur);
+    inhSrc.connect(inhBp).connect(inhG).connect(this.sfxBus || ctx.destination);
+    inhSrc.start(now + 0.25);
+
+    // 3. 仰頭慵懶呼氣吐煙氣流聲 (1.75s - 3.05s)
+    const exhDur = 1.25;
+    const exhBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * exhDur), ctx.sampleRate);
+    const ed = exhBuf.getChannelData(0);
+    for (let i = 0; i < ed.length; i++) {
+      const u = i / ed.length;
+      ed[i] = (Math.random() * 2 - 1) * Math.sin(u * Math.PI);
+    }
+    const exhSrc = ctx.createBufferSource();
+    exhSrc.buffer = exhBuf;
+    const exhLp = ctx.createBiquadFilter();
+    exhLp.type = 'bandpass';
+    exhLp.frequency.setValueAtTime(980, now + 1.75);
+    exhLp.frequency.exponentialRampToValueAtTime(420, now + 1.75 + exhDur);
+    exhLp.Q.setValueAtTime(1.1, now + 1.75);
+    const exhG = ctx.createGain();
+    exhG.gain.setValueAtTime(0.085, now + 1.75);
+    exhG.gain.exponentialRampToValueAtTime(0.001, now + 1.75 + exhDur);
+    exhSrc.connect(exhLp).connect(exhG).connect(this.sfxBus || ctx.destination);
+    exhSrc.start(now + 1.75);
+  }
+
+  /**
    * 真實巧克粉擦拭皮頭「沙、沙、沙」細膩摩擦聲
    */
   playChalkRub() {

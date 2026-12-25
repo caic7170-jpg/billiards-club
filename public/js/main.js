@@ -221,6 +221,7 @@ const ui = new UIController({
   onHomeModePreview(modeId) {
     if (!roomState) {
       scene3d.buildTable(modeId);
+      scene3d.showHomeDisplayRack(modeId);
     }
   },
   onOpenCareer() {
@@ -292,6 +293,7 @@ const ui = new UIController({
       ui.setHawkEyeButton(false);
       ui.setMouseStrokeButton(false);
       ui.renderRoom(null, mySocketId, false);
+      scene3d.showHomeDisplayRack(ui.selectedMode || 'nineball');
       socket.emit('list_public_rooms', (res) => {
         if (res?.ok) ui.renderPublicRooms(res.rooms);
       });
@@ -368,6 +370,10 @@ const ui = new UIController({
   onChalkRub() {
     sound.ensureContext();
     socket.emit('chalk_rub');
+  },
+  onSmoke() {
+    sound.ensureContext();
+    socket.emit('avatar_smoke');
   },
   onUpdatePref(patch) {
     applyPrefsPatch(patch);
@@ -522,6 +528,7 @@ function applyAllPrefs(syncAppearance = false) {
     characterId: prefs.characterId || 'james',
     hatStyle: prefs.hatStyle || 'none',
     glasses: prefs.glasses || 'off',
+    cueSkin: prefs.cueSkin || 'classic',
     colorIndex: prefs.colorIndex ?? 0
   });
   sound.setSfxVolume((prefs.sfxVolume ?? 90) / 100);
@@ -864,6 +871,13 @@ socket.on('avatar_chalk_rub', ({ id, chalkLevel = 100 }) => {
   if (id === mySocketId || roomState?.roomType === 'local2p') {
     ui.setChalkLevelUI(chalkLevel, prefs.chalkWear !== false);
   }
+});
+
+socket.on('avatar_smoke', ({ id, name }) => {
+  const isSelf = id === mySocketId || (roomState?.roomType === 'local2p');
+  scene3d.triggerAvatarSmoke(id);
+  sound.playSmokeSound();
+  ui.showToast(isSelf ? '🚬 點了一支菸，吞雲吐霧放鬆一下～' : `🚬 ${name} 正在從容地抽菸思考球路...`);
 });
 
 socket.on('chat_message', (msg) => {
@@ -1356,6 +1370,9 @@ window.addEventListener('keydown', (e) => {
   } else if (e.code === 'KeyX' && roomState?.status === 'playing') {
     sound.ensureContext();
     socket.emit('chalk_rub');
+  } else if (e.code === 'KeyK' && roomState?.status === 'playing') {
+    sound.ensureContext();
+    socket.emit('avatar_smoke');
   } else if (e.code === 'KeyF' && roomState?.status === 'playing') {
     // 一鍵快捷嘲諷（按 F 直接對著對手做出帥氣／欠揍的 3D 紳士嘲諷動作！）
     socket.emit('avatar_taunt', { tauntId: lastSelectedTaunt });
@@ -1395,6 +1412,8 @@ window.addEventListener('keydown', (e) => {
         ui.showToast('已切回第一人稱瞄準，再按住空白鍵即可出桿！');
       }
     }
+  } else if (e.code === 'Escape' && !roomState) {
+    ui.closeHomeSubpanel?.();
   } else if (e.code === 'Escape' && (spaceCharging || dragMode === 'mouse_stroke')) {
     spaceCharging = false;
     spaceCanceled = true;

@@ -88,14 +88,13 @@ export class AvatarManager3D {
   }
 
   preloadCoreModels() {
-    // 優先極速載入首頁主角 James 與吧檯前排兩位 VIP 觀眾（Marcus、Olivia），讓首頁 1 秒內全員秒現！
-    // 其餘 3 位寫實角色延遲背景預載，絕不拖慢首頁啟動與開局幀率！
+    // 優先極速載入首頁主角 James 與畫面內三位 VIP 觀眾（Olivia、Marcus、Daniel），開機 1 秒內全場全員到位！
     this.ensureModelLoaded('james');
-    setTimeout(() => this.ensureModelLoaded('marcus'), 180);
-    setTimeout(() => this.ensureModelLoaded('olivia'), 360);
-    setTimeout(() => this.ensureModelLoaded('kenji'), 1600);
-    setTimeout(() => this.ensureModelLoaded('daniel'), 2200);
-    setTimeout(() => this.ensureModelLoaded('sophia'), 2800);
+    setTimeout(() => this.ensureModelLoaded('olivia'), 120);
+    setTimeout(() => this.ensureModelLoaded('marcus'), 240);
+    setTimeout(() => this.ensureModelLoaded('daniel'), 420);
+    setTimeout(() => this.ensureModelLoaded('kenji'), 1200);
+    setTimeout(() => this.ensureModelLoaded('sophia'), 1800);
   }
 
   onModelReady(charId) {
@@ -135,6 +134,9 @@ export class AvatarManager3D {
     const fingerBonesR = [];
     let chalkRubCube = null;
     let chalkCueMesh = null;
+    let cigarGroup = null;
+    let cigarEmberMat = null;
+    let cigarEmberTip = null;
     let baseGroundOffset = 0;
 
     const accentSilkMat = new THREE.MeshStandardMaterial({
@@ -242,7 +244,7 @@ export class AvatarManager3D {
         }
       }
 
-      // 擦巧克 3D 藍巧克塊（右手）與豎立球桿（左手）
+      // 擦巧克 3D 藍巧克塊（右手）＋ 🚬 3D 紳士香菸／俱樂部雪茄掛載（精準夾於右手食指與中指之間！）
       if (bones.RightHand) {
         chalkRubCube = new THREE.Mesh(
           new THREE.BoxGeometry(0.024, 0.024, 0.024),
@@ -255,6 +257,88 @@ export class AvatarManager3D {
         root.add(chalkRubCube);
         root.updateMatrixWorld(true);
         bones.RightHand.attach(chalkRubCube);
+
+        // 🚬 3D 精緻香菸（玩家抽菸動作）或熟成深棕雪茄（VIP 觀眾 Marcus）
+        const isThickCigar = Boolean(member.isCigarVIP);
+        const rRad = isThickCigar ? 0.0066 : 0.0042;
+        const bodyLen = isThickCigar ? 0.072 : 0.060;
+        const filtLen = isThickCigar ? 0.026 : 0.024;
+        cigarGroup = new THREE.Group();
+
+        const filtMesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(rRad * 1.02, rRad * 1.02, filtLen, 10),
+          new THREE.MeshStandardMaterial({ color: isThickCigar ? '#422212' : '#c98e4e', roughness: 0.72 })
+        );
+        filtMesh.position.y = -filtLen * 0.5;
+
+        const bodyMesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(rRad, rRad, bodyLen, 10),
+          new THREE.MeshStandardMaterial({ color: isThickCigar ? '#562e18' : '#f3efe6', roughness: 0.64 })
+        );
+        bodyMesh.position.y = bodyLen * 0.5;
+
+        const ashMesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(rRad * 0.96, rRad, 0.011, 10),
+          new THREE.MeshStandardMaterial({ color: '#78736c', roughness: 0.95 })
+        );
+        ashMesh.position.y = bodyLen + 0.005;
+
+        cigarEmberMat = new THREE.MeshStandardMaterial({
+          color: '#ff6b22',
+          emissive: '#ff3c00',
+          emissiveIntensity: 2.2,
+          roughness: 0.45
+        });
+        const emberMesh = new THREE.Mesh(
+          new THREE.SphereGeometry(rRad * 1.08, 10, 8),
+          cigarEmberMat
+        );
+        emberMesh.position.y = bodyLen + 0.012;
+
+        cigarEmberTip = new THREE.Object3D();
+        cigarEmberTip.position.set(0, bodyLen + 0.016, 0);
+
+        cigarGroup.add(filtMesh, bodyMesh, ashMesh, emberMesh, cigarEmberTip);
+        if (isThickCigar) {
+          const band = new THREE.Mesh(
+            new THREE.CylinderGeometry(rRad * 1.06, rRad * 1.06, 0.010, 10),
+            brassMat
+          );
+          band.position.y = 0.008;
+          cigarGroup.add(band);
+        }
+
+        // 在 T-pose 中依據 RightHand 正交軸向（+X 指尖、+Y 掌心、+Z 拇指）與食中指第二指節精準對位！
+        const handWQ = new THREE.Quaternion();
+        bones.RightHand.getWorldQuaternion(handWQ);
+        const fingerDir = new THREE.Vector3(1, 0, 0).applyQuaternion(handWQ).normalize();
+        const palmDir = new THREE.Vector3(0, 1, 0).applyQuaternion(handWQ).normalize();
+        const thumbDir = new THREE.Vector3(0, 0, 1).applyQuaternion(handWQ).normalize();
+
+        const idxBone = bones.RightHandIndex2 || bones.RightHandIndex1;
+        const midBone = bones.RightHandMiddle2 || bones.RightHandMiddle1;
+        const pinchPos = new THREE.Vector3();
+        if (idxBone && midBone) {
+          const pI = new THREE.Vector3();
+          const pM = new THREE.Vector3();
+          idxBone.getWorldPosition(pI);
+          midBone.getWorldPosition(pM);
+          pinchPos.addVectors(pI, pM).multiplyScalar(0.5);
+        } else {
+          pinchPos.copy(rHandPos).addScaledVector(fingerDir, 0.088);
+        }
+        // 香菸由掌心側(+palmDir，濾嘴朝嘴)穿過指縫指向手背外側(-palmDir，火光清晰可見！)
+        const cigarAxis = new THREE.Vector3()
+          .addScaledVector(palmDir, -0.88)
+          .addScaledVector(fingerDir, 0.30)
+          .addScaledVector(thumbDir, 0.22)
+          .normalize();
+        cigarGroup.position.copy(pinchPos);
+        cigarGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), cigarAxis);
+        cigarGroup.visible = isThickCigar;
+        root.add(cigarGroup);
+        root.updateMatrixWorld(true);
+        bones.RightHand.attach(cigarGroup);
       }
       if (bones.LeftHand) {
         chalkCueMesh = new THREE.Group();
@@ -378,6 +462,15 @@ export class AvatarManager3D {
       chalkRubCube,
       chalkCueMesh,
       chalkRubTimer: 0,
+      cigarGroup,
+      cigarEmberMat,
+      cigarEmberTip,
+      isCigarVIP: Boolean(member.isCigarVIP),
+      smokeTimer: 0,
+      smokeDuration: 3.8,
+      smokeEmitCooldown: 0,
+      vipSmokeEmitCooldown: 0,
+      baseYaw: 0,
       nameplate,
       nameplateTex: null,
       tauntBubble,
@@ -565,7 +658,8 @@ export class AvatarManager3D {
     }
     const charId = resolveCharacterId(opts);
     const hasModel = Boolean(this.templates[charId]);
-    const key = `${charId}::${opts.hatStyle || 'none'}::${opts.glasses || 'off'}::${opts.colorIndex ?? 0}::${hasModel}`;
+    const cueSkin = opts.cueSkin || 'classic';
+    const key = `${charId}::${opts.hatStyle || 'none'}::${opts.glasses || 'off'}::${opts.colorIndex ?? 0}::${cueSkin}::${hasModel}`;
     if (!forceRebuild && this.showcaseEntry && this.showcaseEntry.styleKey === key) return;
 
     if (this.showcaseEntry) {
@@ -583,13 +677,15 @@ export class AvatarManager3D {
       characterId: charId,
       hatStyle: opts.hatStyle || 'none',
       glasses: opts.glasses || 'off',
+      cueSkin,
       colorIndex: opts.colorIndex ?? 0
     }, false);
     if (entry.nameplate) entry.nameplate.visible = false;
     entry.styleKey = key;
-    entry.currentX = 1.48;
-    entry.currentZ = -1.06;
-    entry.currentYaw = 0.88;
+    // 方案 A 1:1 主角站位：立於球桌右端外側，面向鏡頭單手帥氣斜握球桿、右手插袋！
+    entry.currentX = 1.54;
+    entry.currentZ = -0.14;
+    entry.currentYaw = 2.42;
     entry.root.position.set(entry.currentX, 0, entry.currentZ);
     entry.root.rotation.y = -entry.currentYaw;
     this.group.add(entry.root, entry.worldAuxGroup);
@@ -597,14 +693,14 @@ export class AvatarManager3D {
   }
 
   /**
-   * 在 4 張切斯特菲爾德真皮 VIP 觀賽單人沙發椅上部署 4 位寫實正裝觀眾（全程安坐觀戰、追球轉頭、進球鼓掌歡呼！）
+   * 在 4 張切斯特菲爾德真皮 VIP 觀賽單人沙發椅上部署 4 位寫實正裝觀眾（全程安坐觀戰、右座 VIP 雅座聊天抽雪茄、追球轉頭、進球鼓掌歡呼！）
    */
   initClubAudience() {
     const specs = [
-      { id: 'aud_1', characterId: 'marcus', colorIndex: 1, x: -3.25, z: -2.65 },
-      { id: 'aud_2', characterId: 'olivia', colorIndex: 3, x: -1.15, z: -2.95 },
-      { id: 'aud_3', characterId: 'daniel', colorIndex: 2, x:  2.55, z: -2.85 },
-      { id: 'aud_4', characterId: 'kenji',  colorIndex: 4, x: -3.65, z:  2.05 }
+      { id: 'aud_1', characterId: 'olivia', colorIndex: 3, x:  4.82, z: -2.25, yaw:  1.05, isCigarVIP: false },
+      { id: 'aud_2', characterId: 'marcus', colorIndex: 1, x:  5.32, z: -1.18, yaw: -2.45, isCigarVIP: true  },
+      { id: 'aud_3', characterId: 'daniel', colorIndex: 2, x:  1.55, z: -3.55, yaw:  1.68, isCigarVIP: false },
+      { id: 'aud_4', characterId: 'kenji',  colorIndex: 4, x: -3.35, z: -2.35, yaw:  0.72, isCigarVIP: false }
     ];
 
     const existingIds = new Set(this.audience.map(a => a.id));
@@ -615,7 +711,8 @@ export class AvatarManager3D {
       entry.isSeated = true;
       entry.currentX = sp.x;
       entry.currentZ = sp.z;
-      entry.currentYaw = Math.atan2(-sp.z, -sp.x);
+      entry.currentYaw = sp.yaw;
+      entry.baseYaw = sp.yaw;
       entry.root.position.set(sp.x, 0, sp.z);
       entry.root.rotation.y = -entry.currentYaw;
       this.group.add(entry.root, entry.worldAuxGroup);
@@ -755,6 +852,7 @@ export class AvatarManager3D {
     const entry = this.avatars.get(memberId);
     if (!entry) return;
     entry.chalkRubTimer = 0;
+    entry.smokeTimer = 0;
     entry.taunt = { id: tauntId, timer: 2.55, duration: 2.55 };
     this.updateTauntBubble(entry, label);
     if (entry.tauntBubble) entry.tauntBubble.visible = true;
@@ -763,7 +861,21 @@ export class AvatarManager3D {
   triggerChalkRub(memberId) {
     const entry = this.avatars.get(memberId);
     if (!entry) return;
+    entry.smokeTimer = 0;
     entry.chalkRubTimer = 1.45;
+  }
+
+  /**
+   * 🚬 觸發 3D 紳士抽菸動畫（抬手叼菸深吸火光變亮 → 仰頭優雅吐出 3D 上升白色煙霧 → 從容放手！）
+   */
+  triggerSmoke(memberId) {
+    const entry = this.avatars.get(memberId);
+    if (!entry) return;
+    entry.taunt.timer = 0;
+    entry.chalkRubTimer = 0;
+    entry.smokeDuration = 3.8;
+    entry.smokeTimer = 3.8;
+    entry.smokeEmitCooldown = 0;
   }
 
   updateTauntBubble(entry, label) {
@@ -1039,6 +1151,20 @@ export class AvatarManager3D {
         } else {
           fb.rotateZ(1.42);
         }
+      } else if (fingerPose === 'smoke_hold') {
+        // 🚬 紳士雙指夾菸手勢：食指與中指自然微伸夾穩香菸、無名指與小指輕鬆內捲、大拇指優雅微收！
+        if (name.includes('Index') || name.includes('Middle')) {
+          if (name.endsWith('1')) fb.rotateZ(0.10);
+          else if (name.endsWith('2')) fb.rotateZ(0.16);
+          else fb.rotateZ(0.10);
+        } else if (name.includes('Thumb')) {
+          fb.rotateZ(0.42);
+          fb.rotateY(thumbPalmSign * 0.34);
+        } else {
+          if (name.endsWith('1')) fb.rotateZ(0.92);
+          else if (name.endsWith('2')) fb.rotateZ(1.18);
+          else fb.rotateZ(0.88);
+        }
       } else if (fingerPose === 'open_palm') {
         if (name.includes('Thumb')) fb.rotateZ(-0.12);
         else fb.rotateZ(-0.06);
@@ -1166,25 +1292,25 @@ export class AvatarManager3D {
   update(dt, ctx) {
     const now = performance.now();
 
-    // 1. 首頁 60% 即時 3D 展示角色
+    // 1. 首頁方案 A 1:1 即時 3D 主角展示（含左手斜握專屬球桿、右手帥氣插袋！）
     if (this.showcaseEntry) {
       const showShowcase = Boolean(ctx?.phase === 'lobby' && this.avatars.size === 0);
       this.showcaseEntry.root.visible = showShowcase;
-      this.showcaseEntry.worldAuxGroup.visible = false;
+      this.showcaseEntry.worldAuxGroup.visible = showShowcase;
       if (showShowcase && this.showcaseEntry.hasGLB) {
-        this.updateIdleOrAudiencePose(this.showcaseEntry, dt, now, null, true);
+        this.updateIdleOrAudiencePose(this.showcaseEntry, dt, now, null, true, ctx);
       }
     }
 
-    // 2. 吧檯與沙發區 4 位寫實正裝 VIP 觀眾（平時靜態呼吸採 24Hz 省電更新，歡呼或球滾動時全速 120Hz 追球鼓掌！）
+    // 2. 切斯特菲爾德 VIP 雅座 4 位寫實正裝觀眾（抽雪茄 VIP 與互動歡呼皆流暢即時更新！）
     for (const aud of this.audience) {
       aud.root.visible = true;
       aud.worldAuxGroup.visible = false;
       if (!aud.hasGLB) continue;
-      const busy = aud.cheerTimer > 0 || ctx?.phase === 'simulating';
+      const busy = aud.cheerTimer > 0 || aud.isCigarVIP || ctx?.phase === 'simulating';
       if (!busy && aud._lastIdleTs && (now - aud._lastIdleTs) < 42) continue;
       aud._lastIdleTs = now;
-      this.updateIdleOrAudiencePose(aud, dt, now, ctx?.balls, false);
+      this.updateIdleOrAudiencePose(aud, dt, now, ctx?.balls, false, ctx);
     }
 
     if (!ctx) return;
@@ -1223,16 +1349,23 @@ export class AvatarManager3D {
         if (isShootingNow && (cueAnchor?.isStriking || (cueAnchor?.power || 0) > 0.03)) entry.chalkRubTimer = 0;
         else entry.chalkRubTimer = Math.max(0, entry.chalkRubTimer - dt);
       }
+      if (entry.smokeTimer > 0) {
+        if (isShootingNow && (cueAnchor?.isStriking || (cueAnchor?.power || 0) > 0.03)) entry.smokeTimer = 0;
+        else entry.smokeTimer = Math.max(0, entry.smokeTimer - dt);
+      }
 
       const isTaunting = (entry.taunt?.timer || 0) > 0;
       const isChalking = !isTaunting && (entry.chalkRubTimer || 0) > 0;
+      const isSmoking = !isTaunting && !isChalking && (entry.smokeTimer || 0) > 0;
       const chalkU = isChalking ? 1 - (entry.chalkRubTimer / 1.45) : 0;
+      const smokeU = isSmoking ? 1 - (entry.smokeTimer / (entry.smokeDuration || 3.8)) : 0;
       const tauntU = isTaunting ? 1 - (entry.taunt.timer / entry.taunt.duration) : 0;
       const tauntEnv = isTaunting ? Math.min(1, tauntU * 5.2, (1 - tauntU) * 4.6) : 0;
       const tauntId = isTaunting ? entry.taunt.id : null;
 
       if (entry.chalkRubCube) entry.chalkRubCube.visible = isChalking;
       if (entry.chalkCueMesh) entry.chalkCueMesh.visible = isChalking;
+      if (entry.cigarGroup) entry.cigarGroup.visible = isSmoking;
 
       const isTauntPreviewSelf = ctx.tauntPreviewId === entry.id && isTaunting;
       let hide = isViewer && (cameraMode === 'fp' || cameraMode === 'walk') && !isTauntPreviewSelf;
@@ -1260,10 +1393,10 @@ export class AvatarManager3D {
 
       const badge = isTaunting
         ? '嘲諷中'
-        : (isChalking ? '擦巧克中' : (isShootingNow ? '擊球中' : (entry.role === 'spectator' ? '觀戰' : '')));
+        : (isChalking ? '擦巧克中' : (isSmoking ? '抽菸中' : (isShootingNow ? '擊球中' : (entry.role === 'spectator' ? '觀戰' : ''))));
       this.updateNameplate(entry, entry.name, badge);
 
-      const effectiveShooting = isShootingNow && !isTaunting && !isChalking;
+      const effectiveShooting = isShootingNow && !isTaunting && !isChalking && !isSmoking;
 
       let goalX = entry.targetX;
       let goalZ = entry.targetZ;
@@ -1282,7 +1415,7 @@ export class AvatarManager3D {
           goalYaw = entry.currentYaw;
         }
         goalPitch = -0.26;
-      } else if ((isTaunting || isChalking) && isShootingNow && cueBall) {
+      } else if ((isTaunting || isChalking || isSmoking) && isShootingNow && cueBall) {
         const stance = this.computeShooterStance(cueBall.x, cueBall.z, shooterAimAngle, modeId);
         goalX = stance.x;
         goalZ = stance.z;
@@ -1353,7 +1486,7 @@ export class AvatarManager3D {
       const elev01 = (effectiveShooting && activeCueDir)
         ? Math.max(0, Math.min(1, (-activeCueDir.y - 0.12) / 0.52))
         : 0;
-      const isPlacingNow = entry.id === shooterId && phase === 'placing' && !isTaunting && !isChalking;
+      const isPlacingNow = entry.id === shooterId && phase === 'placing' && !isTaunting && !isChalking && !isSmoking;
 
       if (!didTeleportSnap) {
         entry.currentYaw = lerpAngle(entry.currentYaw, goalYaw, Math.min(1, dt * 11));
@@ -1423,6 +1556,23 @@ export class AvatarManager3D {
         } else if (tauntId === 'flex') {
           leanAngle = -0.16 * tauntEnv;
           headPitchAdj = 0.12 * tauntEnv;
+        }
+      } else if (isSmoking) {
+        // 🚬 紳士抽菸上半身與頭部演出：深吸微點頭、隨後優雅微後仰並抬頭朝燈光吐出濃郁 3D 白色煙霧！
+        hipOpenAngle = 0;
+        if (smokeU < 0.46) {
+          const inEnv = Math.min(1, smokeU / 0.20);
+          leanAngle = -0.04 * inEnv;
+          twistAngle = -0.08 * inEnv;
+          headPitchAdj = -0.06 * inEnv;
+          headYawAdj = 0.08 * inEnv;
+        } else {
+          const exU = Math.min(1, (smokeU - 0.46) / 0.42);
+          const exEnv = Math.sin(exU * Math.PI);
+          leanAngle = -0.10 * exEnv;
+          twistAngle = 0.06 * exEnv;
+          headPitchAdj = 0.28 * exEnv;
+          headYawAdj = -0.08 * exEnv;
         }
       } else if (phase === 'simulating' && !isChalking && !effectiveShooting && ctx.balls?.length) {
         let focusBall = cueBall && !cueBall.pocketed ? cueBall : null;
@@ -1793,6 +1943,119 @@ export class AvatarManager3D {
         const ty = (lShoulderPos.y + rShoulderPos.y) * 0.5 - 0.14;
         this.solveArmIK(entry, 'L', new THREE.Vector3(tx, ty - 0.12, tz), new THREE.Vector3(-rightX * 0.85, -0.55, -rightZ * 0.85), 'grip');
         this.solveArmIK(entry, 'R', new THREE.Vector3(tx + rightX * Math.cos(rubAng) * 0.04, ty + 0.04, tz + rightZ * Math.cos(rubAng) * 0.04), new THREE.Vector3(rightX * 0.85, -0.35, rightZ * 0.85), 'grip');
+      } else if (isSmoking) {
+        // 🚬 四段電影級紳士抽菸動畫：抬手雙指夾菸就唇 → 深吸菸頭火光驟亮 → 放手微仰頭吐出 3D 白色上升煙霧 → 從容收回！
+        if (entry.restGroup) entry.restGroup.visible = false;
+        const headPos = new THREE.Vector3();
+        if (b.Head) b.Head.getWorldPosition(headPos);
+        else headPos.set((lShoulderPos.x + rShoulderPos.x) * 0.5, lShoulderPos.y + 0.22, (lShoulderPos.z + rShoulderPos.z) * 0.5);
+
+        // 左手自然筆直垂放西褲側邊，展現從容不迫的紳士儀態！
+        const lSide = new THREE.Vector3(
+          lShoulderPos.x + fwdX * 0.025 - rightX * 0.038,
+          lShoulderPos.y - (entry.isFemale ? 0.47 : 0.52),
+          lShoulderPos.z + fwdZ * 0.025 - rightZ * 0.038
+        );
+        const lPole = new THREE.Vector3(-fwdX * 0.90 - rightX * 0.20, -0.18, -fwdZ * 0.90 - rightZ * 0.20);
+        this.solveArmIK(entry, 'L', lSide, lPole, 'neutral', -0.90);
+
+        const mouthHandPos = new THREE.Vector3()
+          .copy(headPos)
+          .addScaledVector(fwdAxis, 0.16)
+          .addScaledVector(rightAxis, 0.055)
+          .addScaledVector(upAxis, -0.055);
+        const casualHandPos = new THREE.Vector3(
+          rShoulderPos.x + fwdX * 0.24 + rightX * 0.16,
+          rShoulderPos.y - 0.25,
+          rShoulderPos.z + fwdZ * 0.24 + rightZ * 0.16
+        );
+        const dropY = entry.isFemale ? 0.48 : 0.52;
+        const restHandPos = new THREE.Vector3(
+          rShoulderPos.x + fwdX * 0.05 + rightX * 0.06,
+          rShoulderPos.y - dropY,
+          rShoulderPos.z + fwdZ * 0.05 + rightZ * 0.06
+        );
+
+        let rTarget = new THREE.Vector3();
+        let handPhase = 0; // 1 = at mouth, 0 = casual hold
+        let emberGlow = 1.6;
+        if (smokeU < 0.22) {
+          const t = smokeU / 0.22;
+          const ease = t * t * (3 - 2 * t);
+          rTarget.lerpVectors(casualHandPos, mouthHandPos, ease);
+          handPhase = ease;
+          emberGlow = 1.6 + ease * 1.0;
+        } else if (smokeU < 0.46) {
+          const t = (smokeU - 0.22) / 0.24;
+          rTarget.copy(mouthHandPos);
+          handPhase = 1;
+          emberGlow = 2.6 + Math.sin(t * Math.PI) * 2.4;
+        } else if (smokeU < 0.64) {
+          const t = (smokeU - 0.46) / 0.18;
+          const ease = t * t * (3 - 2 * t);
+          rTarget.lerpVectors(mouthHandPos, casualHandPos, ease);
+          handPhase = 1 - ease;
+          emberGlow = 2.6 - ease * 1.1;
+        } else if (smokeU < 0.86) {
+          rTarget.copy(casualHandPos);
+          handPhase = 0;
+          emberGlow = 1.5;
+        } else {
+          const t = (smokeU - 0.86) / 0.14;
+          const ease = t * t * (3 - 2 * t);
+          rTarget.lerpVectors(casualHandPos, restHandPos, ease);
+          handPhase = 0;
+          emberGlow = 1.4 * (1 - ease);
+        }
+        if (entry.cigarEmberMat) entry.cigarEmberMat.emissiveIntensity = emberGlow;
+
+        // 精算右手手掌正交座標：就唇時掌心朝嘴（濾嘴對嘴、火光朝前外露）；放下時輕鬆側持夾菸！
+        const mX = new THREE.Vector3().addScaledVector(upAxis, 0.72).addScaledVector(rightAxis, -0.54).addScaledVector(fwdAxis, 0.30).normalize();
+        const mYRaw = new THREE.Vector3().addScaledVector(fwdAxis, -0.84).addScaledVector(rightAxis, -0.42).addScaledVector(upAxis, -0.26).normalize();
+        const cX = new THREE.Vector3().addScaledVector(fwdAxis, 0.74).addScaledVector(upAxis, 0.46).addScaledVector(rightAxis, 0.24).normalize();
+        const cYRaw = new THREE.Vector3().addScaledVector(upAxis, 0.44).addScaledVector(rightAxis, -0.68).addScaledVector(fwdAxis, -0.40).normalize();
+
+        const sX = new THREE.Vector3().lerpVectors(cX, mX, handPhase).normalize();
+        const sYRaw = new THREE.Vector3().lerpVectors(cYRaw, mYRaw, handPhase).normalize();
+        const sZ = new THREE.Vector3().crossVectors(sX, sYRaw).normalize();
+        const sY = new THREE.Vector3().crossVectors(sZ, sX).normalize();
+        const rPole = new THREE.Vector3(rightX * 0.82 - fwdX * 0.15, -0.58, rightZ * 0.82 - fwdZ * 0.15);
+        this.solveArmIK(entry, 'R', rTarget, rPole, 'smoke_hold', 0, null, 0, { x: sX, y: sY, z: sZ, blend: 1 });
+
+        // 3D 白色上升煙霧粒子噴射（吞雲吐霧口吐煙圈 ＋ 菸頭嫋嫋細煙！）
+        if (ctx?.spawnSmoke) {
+          entry.smokeEmitCooldown = Math.max(0, (entry.smokeEmitCooldown || 0) - dt);
+          if (smokeU >= 0.49 && smokeU <= 0.80 && entry.smokeEmitCooldown <= 0) {
+            entry.smokeEmitCooldown = 0.068;
+            const mouthWorld = new THREE.Vector3()
+              .copy(headPos)
+              .addScaledVector(fwdAxis, 0.13)
+              .addScaledVector(upAxis, -0.035);
+            const exhaleDir = new THREE.Vector3(
+              fwdX * 0.76 + (Math.random() - 0.5) * 0.22,
+              0.52 + Math.random() * 0.18,
+              fwdZ * 0.76 + (Math.random() - 0.5) * 0.22
+            ).normalize();
+            ctx.spawnSmoke(mouthWorld, exhaleDir, {
+              speed: 0.44 + Math.random() * 0.14,
+              scale: 0.082,
+              grow: 0.48,
+              life: 2.35,
+              opacity: 0.58
+            });
+          } else if (entry.cigarEmberTip && entry.smokeEmitCooldown <= 0) {
+            entry.smokeEmitCooldown = 0.20;
+            const tipW = new THREE.Vector3();
+            entry.cigarEmberTip.getWorldPosition(tipW);
+            ctx.spawnSmoke(tipW, new THREE.Vector3(0, 1, 0), {
+              speed: 0.16,
+              scale: 0.034,
+              grow: 0.24,
+              life: 1.55,
+              opacity: 0.34
+            });
+          }
+        }
       } else {
         if (entry.restGroup) entry.restGroup.visible = false;
         // 雙肩放鬆下垂＋掌心自然向大腿內側旋轉，呈現高級西裝模特兒自然站姿！
@@ -1812,36 +2075,54 @@ export class AvatarManager3D {
         );
         const armSwing = isActivelyWalking ? Math.sin(entry.walkCycle) * 0.18 : 0;
         const dropY = entry.isFemale ? 0.48 : 0.52;
-        const lHand = new THREE.Vector3(
+        let lHand = new THREE.Vector3(
           lShoulderPos.x + fwdX * (0.04 - armSwing) - rightX * 0.045,
           lShoulderPos.y - dropY + Math.abs(armSwing) * 0.04,
           lShoulderPos.z + fwdZ * (0.04 - armSwing) - rightZ * 0.045
         );
+        let lPole = new THREE.Vector3(-fwdX * 0.85 - rightX * 0.25, -0.15, -fwdZ * 0.85 - rightZ * 0.25);
+        let lPose = 'neutral';
+        let lTwist = -0.90;
         let rHand;
         let rPole;
         let rPose = 'neutral';
         let rTwist = isWin ? 0 : 0.90;
 
+        let lHandBasis = null;
         if (holdRestingCue) {
-          // 🧍‍♂️ 沒輪到打球的對手／AI 單手帥氣拄著自己的專屬球桿站在場邊觀戰！
+          // 🧍‍♂️ 方案 A 1:1 紳士觀戰拄桿：左手五指緊扣斜靠球桿、右手自然筆直垂放西褲側邊（零外展雞翅手肘！）
           const gripPos = new THREE.Vector3(
-            entry.currentX + fwdX * 0.20 + rightX * 0.28,
-            entry.isFemale ? 0.92 : 0.98,
-            entry.currentZ + fwdZ * 0.20 + rightZ * 0.28
+            entry.currentX + fwdX * 0.17 - rightX * 0.22,
+            entry.isFemale ? 0.98 : 1.04,
+            entry.currentZ + fwdZ * 0.17 - rightZ * 0.22
           );
           const floorPos = new THREE.Vector3(
-            entry.currentX + fwdX * 0.28 + rightX * 0.34,
+            entry.currentX + fwdX * 0.22 - rightX * 0.34,
             0.01,
-            entry.currentZ + fwdZ * 0.28 + rightZ * 0.34
+            entry.currentZ + fwdZ * 0.22 - rightZ * 0.34
           );
           const cueUp = new THREE.Vector3().subVectors(gripPos, floorPos).normalize();
           entry.idleCueGroup.visible = true;
           entry.idleCueGroup.position.copy(floorPos);
           entry.idleCueGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), cueUp);
-          rHand = gripPos;
-          rPole = new THREE.Vector3(-fwdX * 0.45 + rightX * 0.85, -0.35, -fwdZ * 0.45 + rightZ * 0.85);
-          rPose = 'grip';
-          rTwist = 0.55;
+
+          const cZ = cueUp.clone().negate();
+          const cXRaw = new THREE.Vector3(rightX * 0.78 + fwdX * 0.62, 0, rightZ * 0.78 + fwdZ * 0.62).normalize();
+          const cY = new THREE.Vector3().crossVectors(cZ, cXRaw).normalize();
+          const cX = new THREE.Vector3().crossVectors(cY, cZ).normalize();
+          lHandBasis = { x: cX, y: cY, z: cZ, blend: 1 };
+
+          lHand = gripPos.clone().addScaledVector(cX, -0.068).addScaledVector(cY, -0.022);
+          lPole = new THREE.Vector3(-fwdX * 0.55 - rightX * 0.68, -0.82, -fwdZ * 0.55 - rightZ * 0.68);
+          lPose = 'grip';
+          lTwist = 0;
+          rHand = new THREE.Vector3(
+            rShoulderPos.x + fwdX * 0.025 + rightX * 0.035,
+            rShoulderPos.y - dropY,
+            rShoulderPos.z + fwdZ * 0.025 + rightZ * 0.035
+          );
+          rPole = new THREE.Vector3(-fwdX * 0.92 + rightX * 0.18, -0.18, -fwdZ * 0.92 + rightZ * 0.18);
+          rTwist = 0.90;
         } else {
           rHand = isWin
             ? new THREE.Vector3(rShoulderPos.x + fwdX * 0.14 + rightX * 0.08, rShoulderPos.y + 0.24 + Math.sin(now * 0.006) * 0.03, rShoulderPos.z + fwdZ * 0.14 + rightZ * 0.08)
@@ -1852,23 +2133,24 @@ export class AvatarManager3D {
               );
           rPole = new THREE.Vector3(-fwdX * 0.85 + rightX * 0.25, -0.15, -fwdZ * 0.85 + rightZ * 0.25);
         }
-        const lPole = new THREE.Vector3(-fwdX * 0.85 - rightX * 0.25, -0.15, -fwdZ * 0.85 - rightZ * 0.25);
-        this.solveArmIK(entry, 'L', lHand, lPole, 'neutral', -0.90);
+        this.solveArmIK(entry, 'L', lHand, lPole, lPose, lTwist, null, 0, lHandBasis);
         this.solveArmIK(entry, 'R', rHand, rPole, rPose, rTwist);
       }
     }
   }
 
   /**
-   * 驅動首頁站立預覽角色 ＆ 4 位安坐於 VIP 沙發椅上的俱樂部現場觀眾（坐姿追球轉頭、進球坐著拍手歡呼！）
+   * 驅動方案 A 首頁單手持桿主角 ＆ 4 位安坐於 VIP 沙發椅上的頂級俱樂部觀眾（抽雪茄吞雲吐霧、輕鬆交談、追球轉頭、進球鼓掌！）
    */
-  updateIdleOrAudiencePose(entry, dt, now, balls, isShowcase) {
+  updateIdleOrAudiencePose(entry, dt, now, balls, isShowcase, ctx = null) {
     if (entry.cheerTimer > 0) entry.cheerTimer = Math.max(0, entry.cheerTimer - dt);
     const cheering = entry.cheerTimer > 0;
     const seated = Boolean(entry.isSeated && !isShowcase);
+    const showVipCigar = Boolean(entry.isCigarVIP && seated && (ctx?.venueTheme || 'whiskey') !== 'crucible' && !cheering);
+    if (entry.cigarGroup) entry.cigarGroup.visible = showVipCigar;
 
     if (isShowcase) {
-      entry.currentYaw = 0.88 + Math.sin(now * 0.0005) * 0.12;
+      entry.currentYaw = 2.42 + Math.sin(now * 0.00045) * 0.045;
     }
 
     const fwdX = Math.cos(entry.currentYaw);
@@ -1894,55 +2176,92 @@ export class AvatarManager3D {
     const b = entry.bones;
     const breath = Math.sin(now * 0.002 + entry.slotIndex * 1.4) * 0.014;
 
+    // VIP 抽雪茄節奏（Marcus 每 8.4 秒從容舉起雪茄吸一口、接著緩緩吐出嫋嫋 3D 白煙！）
+    let vipPuffLevel = 0;
+    let vipExhale = false;
+    if (showVipCigar) {
+      const cyc = ((now * 0.001 + 2.2) % 8.4) / 8.4;
+      if (cyc < 0.12) vipPuffLevel = cyc / 0.12;
+      else if (cyc < 0.25) vipPuffLevel = 1;
+      else if (cyc < 0.36) vipPuffLevel = 1 - (cyc - 0.25) / 0.11;
+      else if (cyc < 0.56) vipExhale = true;
+    }
+
     if (seated) {
-      // 1) 坐姿上身姿態：平時優雅微靠椅背（+0.07），追球／進好球拍手時自然微微前傾投入觀戰！
-      let spineTilt = 0.07; // 正角 = 微微後靠椅背
+      // 1) 坐姿上身姿態：依個人風格微靠真皮沙發，追球／歡呼自然前傾投入，抽雪茄吐煙時慵懶後靠！
+      let spineTilt = entry.isFemale ? 0.05 : 0.09;
       if (cheering && entry.cheerKind === 'big') spineTilt = -0.15;
       else if (cheering && entry.cheerKind === 'light') spineTilt = -0.06;
       else if (cheering && entry.cheerKind === 'ooh') spineTilt = -0.12;
+      else if (vipExhale) spineTilt = 0.13;
       this.applyWorldAxisRotation(b.Spine, rightAxis, (spineTilt - breath) * 0.45);
       this.applyWorldAxisRotation(b.Spine1, rightAxis, (spineTilt - breath) * 0.35);
       this.applyWorldAxisRotation(b.Spine2, rightAxis, (spineTilt - breath) * 0.20);
 
-      // 2) 坐姿雙腿 2-Bone IK：大腿水平服貼在 0.45m 真皮坐墊上，膝蓋跨過前緣垂直下垂、皮鞋穩踩地板！
+      // 2) 坐姿雙腿 2-Bone IK：大腿水平服貼真皮坐墊，Olivia 優雅微併膝、男士自然寬坐穩踩地板！
       entry.root.updateMatrixWorld(true);
-      const footFwd = entry.isFemale ? 0.44 : 0.48;
-      const footSide = entry.isFemale ? 0.105 : 0.135;
+      const footFwdL = entry.isFemale ? 0.45 : (entry.isCigarVIP ? 0.50 : 0.47);
+      const footFwdR = entry.isFemale ? 0.40 : (entry.isCigarVIP ? 0.44 : 0.49);
+      const footSide = entry.isFemale ? 0.085 : 0.135;
       const kneePole = new THREE.Vector3(fwdX * 0.65, 1.0, fwdZ * 0.65);
       const lFoot = new THREE.Vector3(
-        entry.currentX + fwdX * footFwd - rightX * footSide,
+        entry.currentX + fwdX * footFwdL - rightX * footSide,
         0.075,
-        entry.currentZ + fwdZ * footFwd - rightZ * footSide
+        entry.currentZ + fwdZ * footFwdL - rightZ * footSide
       );
       const rFoot = new THREE.Vector3(
-        entry.currentX + fwdX * footFwd + rightX * footSide,
+        entry.currentX + fwdX * footFwdR + rightX * footSide,
         0.075,
-        entry.currentZ + fwdZ * footFwd + rightZ * footSide
+        entry.currentZ + fwdZ * footFwdR + rightZ * footSide
       );
       this.solveLegIK(entry, 'L', lFoot, kneePole);
       this.solveLegIK(entry, 'R', rFoot, kneePole);
     } else {
       this.applyWorldAxisRotation(b.Spine2, rightAxis, -(breath + (cheering && entry.cheerKind === 'ooh' ? 0.12 : 0)));
+      if (isShowcase) {
+        // 方案 A 主角微側身＋自信微揚下巴注視前方球桌與鏡頭！
+        this.applyWorldAxisRotation(b.Spine1, upAxis, 0.10);
+        this.applyWorldAxisRotation(b.Head, upAxis, -0.12);
+        this.applyWorldAxisRotation(b.Head, rightAxis, 0.03);
+      }
       if (!cheering) {
-        this.applyWorldAxisRotation(b.LeftShoulder, fwdAxis, -0.13);
-        this.applyWorldAxisRotation(b.RightShoulder, fwdAxis, 0.13);
+        this.applyWorldAxisRotation(b.LeftShoulder, fwdAxis, -0.11);
+        this.applyWorldAxisRotation(b.RightShoulder, fwdAxis, 0.11);
       }
     }
 
-    // 3) 坐著即時轉頭追看檯面滾動的球！
-    if (!isShowcase && balls?.length) {
-      let focus = null;
-      let maxSpd = 0.06;
-      for (const ball of balls) {
-        if (ball.pocketed) continue;
-        const spd = Math.hypot(ball.vx || 0, ball.vz || 0);
-        if (spd > maxSpd) { maxSpd = spd; focus = ball; }
+    // 3) 坐姿 VIP 頭頸演出：有球滾動時齊刷刷追球，空檔時 Olivia 與 Marcus 自然聊天互動、偶爾望向球桌！
+    if (!isShowcase) {
+      let trackedBall = false;
+      if (balls?.length) {
+        let focus = null;
+        let maxSpd = 0.06;
+        for (const ball of balls) {
+          if (ball.pocketed) continue;
+          const spd = Math.hypot(ball.vx || 0, ball.vz || 0);
+          if (spd > maxSpd) { maxSpd = spd; focus = ball; }
+        }
+        if (focus) {
+          const toYaw = Math.atan2(focus.z - entry.currentZ, focus.x - entry.currentX);
+          let rel = ((toYaw - entry.currentYaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+          if (rel < -Math.PI) rel += Math.PI * 2;
+          this.applyWorldAxisRotation(b.Head, upAxis, Math.max(-0.55, Math.min(0.55, -rel)));
+          trackedBall = true;
+        }
       }
-      if (focus) {
-        const toYaw = Math.atan2(focus.z - entry.currentZ, focus.x - entry.currentX);
-        let rel = ((toYaw - entry.currentYaw + Math.PI) % (Math.PI * 2)) - Math.PI;
-        if (rel < -Math.PI) rel += Math.PI * 2;
-        this.applyWorldAxisRotation(b.Head, upAxis, Math.max(-0.55, Math.min(0.55, -rel)));
+      if (!trackedBall && seated) {
+        const talkSway = Math.sin(now * 0.0009 + entry.slotIndex * 2.1);
+        if (entry.id === 'aud_1') {
+          // Olivia 在對聊與看球之間自然轉頭微笑
+          this.applyWorldAxisRotation(b.Head, upAxis, 0.18 + talkSway * 0.24);
+          this.applyWorldAxisRotation(b.Head, rightAxis, Math.sin(now * 0.0018) * 0.04);
+        } else if (entry.isCigarVIP) {
+          // Marcus 抽雪茄時偶爾望向 Olivia，吐煙時愜意微抬頭！
+          this.applyWorldAxisRotation(b.Head, upAxis, -0.14 + talkSway * 0.20);
+          if (vipExhale) this.applyWorldAxisRotation(b.Head, rightAxis, 0.16);
+        } else {
+          this.applyWorldAxisRotation(b.Head, upAxis, talkSway * 0.22);
+        }
       }
     }
 
@@ -1951,8 +2270,44 @@ export class AvatarManager3D {
     const rSh = new THREE.Vector3();
     b.LeftArm?.getWorldPosition(lSh);
     b.RightArm?.getWorldPosition(rSh);
+    if (entry.idleCueGroup) entry.idleCueGroup.visible = false;
 
-    if (cheering && entry.cheerKind === 'big') {
+    if (isShowcase) {
+      // 🧍‍♂️ 方案 A 1:1 經典主視覺站姿：左手五指緊握斜倚專屬球桿（桿尾穩落地毯、桿頭優雅斜過左肩），右手筆直從容貼於右西褲側邊！
+      const gripPos = new THREE.Vector3(
+        entry.currentX + fwdX * 0.17 - rightX * 0.22,
+        entry.isFemale ? 0.98 : 1.04,
+        entry.currentZ + fwdZ * 0.17 - rightZ * 0.22
+      );
+      const floorPos = new THREE.Vector3(
+        entry.currentX + fwdX * 0.22 - rightX * 0.34,
+        0.01,
+        entry.currentZ + fwdZ * 0.22 - rightZ * 0.34
+      );
+      const cueUp = new THREE.Vector3().subVectors(gripPos, floorPos).normalize();
+      if (entry.idleCueGroup) {
+        entry.idleCueGroup.visible = true;
+        entry.idleCueGroup.position.copy(floorPos);
+        entry.idleCueGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), cueUp);
+      }
+      // 精準以 LeftHand 正交座標反推手腕偏移，讓左手五指 100% 緊貼包圍球桿木身絕不懸空！
+      const cZ = cueUp.clone().negate();
+      const cXRaw = new THREE.Vector3(rightX * 0.78 + fwdX * 0.62, 0, rightZ * 0.78 + fwdZ * 0.62).normalize();
+      const cY = new THREE.Vector3().crossVectors(cZ, cXRaw).normalize();
+      const cX = new THREE.Vector3().crossVectors(cY, cZ).normalize();
+      const lWristTarget = gripPos.clone().addScaledVector(cX, -0.068).addScaledVector(cY, -0.022);
+      const lPole = new THREE.Vector3(-fwdX * 0.55 - rightX * 0.68, -0.82, -fwdZ * 0.55 - rightZ * 0.68);
+
+      const dropY = entry.isFemale ? 0.47 : 0.52;
+      const rRelax = new THREE.Vector3(
+        rSh.x + fwdX * 0.025 + rightX * 0.035,
+        rSh.y - dropY,
+        rSh.z + fwdZ * 0.025 + rightZ * 0.035
+      );
+      const rPole = new THREE.Vector3(-fwdX * 0.92 + rightX * 0.18, -0.18, -fwdZ * 0.92 + rightZ * 0.18);
+      this.solveArmIK(entry, 'L', lWristTarget, lPole, 'grip', 0, null, 0, { x: cX, y: cY, z: cZ, blend: 1 });
+      this.solveArmIK(entry, 'R', rRelax, rPole, 'neutral', 0.90);
+    } else if (cheering && entry.cheerKind === 'big') {
       // 坐著熱烈鼓掌歡呼（進好球／清台／絕殺！）
       const clapWave = Math.abs(Math.sin(now * 0.017 + entry.slotIndex));
       const sep = 0.025 + clapWave * 0.15;
@@ -1970,21 +2325,75 @@ export class AvatarManager3D {
       this.solveArmIK(entry, 'L', new THREE.Vector3(mx - rightX * sep, my, mz - rightZ * sep), new THREE.Vector3(-rightX * 0.85, -0.65, -rightZ * 0.85), 'neutral', 0.35);
       this.solveArmIK(entry, 'R', new THREE.Vector3(mx + rightX * sep, my, mz + rightZ * sep), new THREE.Vector3(rightX * 0.85, -0.65, rightZ * 0.85), 'neutral', -0.35);
     } else if (seated) {
-      // 安坐觀賽：手肘自然落於真皮扶手旁，雙手輕放膝蓋與扶手之間輕鬆看球！
-      const lHand = new THREE.Vector3(
-        entry.currentX + fwdX * 0.33 - rightX * 0.21,
-        entry.isFemale ? 0.60 : 0.63,
-        entry.currentZ + fwdZ * 0.33 - rightZ * 0.21
-      );
-      const rHand = new THREE.Vector3(
-        entry.currentX + fwdX * 0.33 + rightX * 0.21,
-        entry.isFemale ? 0.60 : 0.63,
-        entry.currentZ + fwdZ * 0.33 + rightZ * 0.21
-      );
       const lPole = new THREE.Vector3(-fwdX * 0.55 - rightX * 0.82, -0.55, -fwdZ * 0.55 - rightZ * 0.82);
       const rPole = new THREE.Vector3(-fwdX * 0.55 + rightX * 0.82, -0.55, -fwdZ * 0.55 + rightZ * 0.82);
-      this.solveArmIK(entry, 'L', lHand, lPole, 'neutral', -0.45);
-      this.solveArmIK(entry, 'R', rHand, rPole, 'neutral', 0.45);
+
+      if (showVipCigar) {
+        // 🚬 Marcus VIP 雅座抽雪茄演出：左手輕鬆放扶手、右手夾熟成古巴雪茄定時舉至唇邊吞雲吐霧！
+        const lHand = new THREE.Vector3(
+          entry.currentX + fwdX * 0.28 - rightX * 0.27,
+          0.65,
+          entry.currentZ + fwdZ * 0.28 - rightZ * 0.27
+        );
+        const headP = new THREE.Vector3();
+        b.Head?.getWorldPosition(headP);
+        const casualR = new THREE.Vector3(
+          entry.currentX + fwdX * 0.34 + rightX * 0.22,
+          0.74,
+          entry.currentZ + fwdZ * 0.34 + rightZ * 0.22
+        );
+        const mouthR = new THREE.Vector3()
+          .copy(headP)
+          .addScaledVector(fwdAxis, 0.16)
+          .addScaledVector(rightAxis, 0.05)
+          .addScaledVector(upAxis, -0.055);
+        const rHand = new THREE.Vector3().lerpVectors(casualR, mouthR, vipPuffLevel);
+        if (entry.cigarEmberMat) entry.cigarEmberMat.emissiveIntensity = 1.5 + vipPuffLevel * 2.5;
+
+        const mX = new THREE.Vector3().addScaledVector(upAxis, 0.70).addScaledVector(rightAxis, -0.54).addScaledVector(fwdAxis, 0.30).normalize();
+        const mYRaw = new THREE.Vector3().addScaledVector(fwdAxis, -0.84).addScaledVector(rightAxis, -0.42).addScaledVector(upAxis, -0.26).normalize();
+        const cX = new THREE.Vector3().addScaledVector(fwdAxis, 0.72).addScaledVector(upAxis, 0.45).addScaledVector(rightAxis, 0.26).normalize();
+        const cYRaw = new THREE.Vector3().addScaledVector(upAxis, 0.42).addScaledVector(rightAxis, -0.68).addScaledVector(fwdAxis, -0.42).normalize();
+        const sX = new THREE.Vector3().lerpVectors(cX, mX, vipPuffLevel).normalize();
+        const sYRaw = new THREE.Vector3().lerpVectors(cYRaw, mYRaw, vipPuffLevel).normalize();
+        const sZ = new THREE.Vector3().crossVectors(sX, sYRaw).normalize();
+        const sY = new THREE.Vector3().crossVectors(sZ, sX).normalize();
+
+        this.solveArmIK(entry, 'L', lHand, lPole, 'neutral', -0.45);
+        this.solveArmIK(entry, 'R', rHand, rPole, 'smoke_hold', 0, null, 0, { x: sX, y: sY, z: sZ, blend: 1 });
+
+        if (ctx?.spawnSmoke) {
+          entry.vipSmokeEmitCooldown = Math.max(0, (entry.vipSmokeEmitCooldown || 0) - dt);
+          if (vipExhale && entry.vipSmokeEmitCooldown <= 0) {
+            entry.vipSmokeEmitCooldown = 0.20;
+            const mW = new THREE.Vector3().copy(headP).addScaledVector(fwdAxis, 0.12).addScaledVector(upAxis, -0.03);
+            ctx.spawnSmoke(mW, new THREE.Vector3(fwdX * 0.52, 0.75, fwdZ * 0.52).normalize(), {
+              speed: 0.26, scale: 0.068, grow: 0.40, life: 2.4, opacity: 0.40
+            });
+          } else if (entry.cigarEmberTip && entry.vipSmokeEmitCooldown <= 0) {
+            entry.vipSmokeEmitCooldown = 0.58;
+            const tW = new THREE.Vector3();
+            entry.cigarEmberTip.getWorldPosition(tW);
+            ctx.spawnSmoke(tW, new THREE.Vector3(0, 1, 0), {
+              speed: 0.14, scale: 0.032, grow: 0.22, life: 1.8, opacity: 0.24
+            });
+          }
+        }
+      } else {
+        // 優雅自然坐姿：依個人氣質微調手部位置（Olivia 雙手交疊膝前、紳士自然靠扶手輕鬆觀戰！）
+        const lHand = new THREE.Vector3(
+          entry.currentX + fwdX * (entry.isFemale ? 0.34 : 0.30) - rightX * (entry.isFemale ? 0.12 : 0.24),
+          entry.isFemale ? 0.58 : 0.64,
+          entry.currentZ + fwdZ * (entry.isFemale ? 0.34 : 0.30) - rightZ * (entry.isFemale ? 0.12 : 0.24)
+        );
+        const rHand = new THREE.Vector3(
+          entry.currentX + fwdX * (entry.isFemale ? 0.36 : 0.33) + rightX * (entry.isFemale ? 0.14 : 0.22),
+          entry.isFemale ? 0.59 : 0.63,
+          entry.currentZ + fwdZ * (entry.isFemale ? 0.36 : 0.33) + rightZ * (entry.isFemale ? 0.14 : 0.22)
+        );
+        this.solveArmIK(entry, 'L', lHand, lPole, 'neutral', -0.45);
+        this.solveArmIK(entry, 'R', rHand, rPole, 'neutral', 0.45);
+      }
     } else {
       const dropY = entry.isFemale ? 0.48 : 0.52;
       const lHand = new THREE.Vector3(lSh.x + fwdX * 0.045 - rightX * 0.045, lSh.y - dropY, lSh.z + fwdZ * 0.045 - rightZ * 0.045);

@@ -1882,6 +1882,26 @@ export class RoomManager {
   }
 
   /**
+   * 🚬 3D 紳士抽菸／抽雪茄動作廣播（舉菸至唇邊深吸、菸頭發光、仰頭吐出 3D 煙霧＋音效！）
+   */
+  triggerSmoke(socket) {
+    const room = this.getRoomBySocket(socket);
+    if (!room) return;
+    const member = room.members.find(m => m.id === socket.id);
+    if (!member) return;
+    const now = Date.now();
+    if (member.lastSmokeTs && now - member.lastSmokeTs < 2400) return;
+    member.lastSmokeTs = now;
+    let actor = member;
+    if (room.roomType === 'local2p' && room.match) {
+      const curPlayer = room.match.players[room.match.currentTurnIndex];
+      const curMember = room.members.find(m => m.id === curPlayer?.id);
+      if (curMember) actor = curMember;
+    }
+    this.io.to(room.code).emit('avatar_smoke', { id: actor.id, name: actor.name });
+  }
+
+  /**
    * 👏 線上觀戰席／場邊玩家即時拍手喝采（連動全場 4 位坐姿 3D VIP 觀眾同步鼓掌＋立體現場掌聲！）
    */
   triggerSpectatorCheer(socket, { kind = 'light' } = {}) {
