@@ -28,6 +28,11 @@ import {
   isPlayerOnEightBall
 } from '../shared/rules.js';
 import {
+  TOURNAMENT_TIERS,
+  createTournamentBracket,
+  resolveTournamentRound
+} from '../shared/tournaments.js';
+import {
   CHALLENGES,
   buildChallengeMatchState,
   evaluateChallengeShot,
@@ -127,18 +132,21 @@ export class RoomManager {
     this.leaveCurrentRoom(socket);
 
     const code = generateRoomCode(this.rooms);
-    const roomType = ['online', 'solo', 'local2p', 'vs_ai', 'challenge'].includes(opts.roomType) ? opts.roomType : 'online';
+    const roomType = ['online', 'solo', 'local2p', 'vs_ai', 'challenge', 'tournament'].includes(opts.roomType) ? opts.roomType : 'online';
     const challengeDef = roomType === 'challenge' ? getChallengeById(opts.challengeId) : null;
+    const tournamentTier = TOURNAMENT_TIERS[opts.tournamentTier] ? opts.tournamentTier : 'masters';
     const modeId = challengeDef ? challengeDef.modeId : (GAME_MODES[opts.modeId] ? opts.modeId : 'nineball');
-    const aiLevel = AI_LEVELS[opts.aiLevel] ? opts.aiLevel : 'pro';
+    const aiLevel = roomType === 'tournament'
+      ? (TOURNAMENT_TIERS[tournamentTier].roundAiLevels[0] || 'pro')
+      : (AI_LEVELS[opts.aiLevel] ? opts.aiLevel : 'pro');
     const aimGuide = ['full', 'short', 'off'].includes(opts.aimGuide) ? opts.aimGuide : 'full';
     const shotClockSec = (roomType === 'solo' || roomType === 'challenge')
       ? 0
       : ([0, 30, 45].includes(Number(opts.shotClockSec)) ? Number(opts.shotClockSec) : 0);
-    const raceTo = (roomType === 'solo' || roomType === 'challenge')
+    const raceTo = (roomType === 'solo' || roomType === 'challenge' || roomType === 'tournament')
       ? 1
       : ([1, 3, 5, 7].includes(Number(opts.raceTo)) ? Number(opts.raceTo) : 1);
-    const doubles = (roomType !== 'solo' && roomType !== 'challenge') && Boolean(opts.doubles);
+    const doubles = (roomType !== 'solo' && roomType !== 'challenge' && roomType !== 'tournament') && Boolean(opts.doubles);
     const playerName = sanitizeName(opts.playerName, '房主');
 
     const validCharId = CHARACTER_IDS.includes(opts.characterId)
@@ -166,6 +174,7 @@ export class RoomManager {
     const room = {
       code,
       roomType,
+      tournament: null,
       isPublic: roomType === 'online' ? (opts.isPublic !== false) : false,
       aiLevel,
       hostId: socket.id,
@@ -331,13 +340,25 @@ export class RoomManager {
       }
     }
 
+    // 🏆 俱樂部 8 強單敗淘汰錦標賽（高倍段位加分！每輪自動換上不同專屬 3D 俱樂部對手！）
+    if (roomType === 'tournament') {
+      room.tournament = createTournamentBracket({
+        tierId: tournamentTier,
+        modeId,
+        playerId: hostMember.id,
+        playerName: hostMember.name,
+        playerCharId: hostMember.characterId
+      });
+      this.spawnTournamentOpponent(room);
+    }
+
     this.rooms.set(code, room);
     this.socketToRoom.set(socket.id, code);
     socket.join(code);
 
     if (roomType === 'challenge') {
       this.startChallengeInternal(room, challengeDef.id);
-    } else if (roomType === 'solo' || roomType === 'local2p' || roomType === 'vs_ai') {
+    } else if (roomType === 'solo' || roomType === 'local2p' || roomType === 'vs_ai' || roomType === 'tournament') {
       this.startMatchInternal(room, { resetSeries: true });
     }
 
@@ -1313,7 +1334,7 @@ export class RoomManager {
     const activeShooter = this.getActiveShooter(room) || room.match.players[room.match.currentTurnIndex];
     const activeMember = room.members.find(m => m.id === activeShooter?.id);
 
-    // 🧱 真實巧克耗損與滑桿（Miscue）物理機制（僅在人類玩家開啟真實巧克耗損、抓力 < 22% 又打大塞時觸發！）
+    // 🧱 真實巧克耗損與滑桿（Miscue）物理機制（加長耐久：滿巧克可安心打 12–16 桿！僅抓力 < 15% 又打大塞時才可能滑桿）
     let finalAngle = a;
     let finalPower = p;
     let finalSpinX = sx;
@@ -1322,14 +1343,14 @@ export class RoomManager {
     if (meta.isHuman && activeMember) {
       const curChalk = activeMember.chalkLevel ?? 100;
       const spinMag = Math.hypot(sx, sy);
-      if (meta.chalkWear && curChalk < 22 && spinMag > 0.62) {
+      if (meta.chalkWear && curChalk < 15 && spinMag > 0.68) {
         isMiscue = true;
         finalPower = Math.max(0.08, p * 0.42);
         finalAngle = a + (Math.random() - 0.5) * 0.24;
         finalSpinX = sx * 0.25;
         finalSpinY = sy * 0.25;
       }
-      const wear = Math.round(11 + spinMag * 10 + p * 4);
+      const wear = Math.max(4, Math.round(4 + spinMag * 4.5 + p * 1.8));
       activeMember.chalkLevel = Math.max(0, curChalk - wear);
     }
 
@@ -1732,7 +1753,27 @@ export class RoomManager {
       }
     }
 
-    if (room.series) {
+    if (room.roomType === 'tournament' && room.tournament && room.tournament.status === 'active') {
+      const playerWon = match.winnerId === room.hostId;
+      const res = resolveTournamentRound(room.tournament, playerWon);
+      if (res.isChampion) {
+        match.isSeriesOver = true;
+        match.lastEvent = `👑 恭喜奪冠！${room.tournament.playerName} 稱霸【${room.tournament.tierName}】狂拿 +${res.bonusPts} 額外積分！🏆`;
+      } else if (res.isEliminated) {
+        match.isSeriesOver = true;
+        match.lastEvent = `🏁 錦標賽結束（${res.placementLabel}），仍獲得 +${res.bonusPts} 參賽獎勵積分！`;
+      } else {
+        match.isSeriesOver = false;
+        match.lastEvent = `🔥 晉級成功（${res.placementLabel}）！獲得 +${res.bonusPts} 錦標賽加分，下一輪迎戰 ${res.nextOpponent?.name || '強敵'}！`;
+      }
+      this.io.to(room.code).emit('tournament_update', {
+        tournament: room.tournament,
+        roundResult: {
+          ...res,
+          playerWon
+        }
+      });
+    } else if (room.series) {
       room.series.scores[match.winnerId] = (room.series.scores[match.winnerId] || 0) + 1;
       const winSlot = match.players.find(p => p.id === match.winnerId);
       if (room.series.scores[match.winnerId] >= room.series.raceTo) {
@@ -1746,6 +1787,59 @@ export class RoomManager {
         match.isSeriesOver = false;
       }
     }
+  }
+
+  /**
+   * 🏆 為錦標賽當前輪次部署對應的俱樂部 3D 對手（自動避開玩家造型、帶入專屬球桿與難度！）
+   */
+  spawnTournamentOpponent(room) {
+    if (!room?.tournament?.currentOpponent) return;
+    const host = room.members.find(m => m.id === room.hostId) || room.members[0];
+    const opp = room.tournament.currentOpponent;
+    // 移除上一輪 AI 對手
+    room.members = room.members.filter(m => !m.isAI);
+    const safeChar = opp.characterId === host?.characterId
+      ? (opp.characterId === 'marcus' ? 'daniel' : 'marcus')
+      : opp.characterId;
+    const aiMember = {
+      id: `${room.hostId}::t_ai_${room.tournament.roundIndex}`,
+      name: opp.name,
+      wins: 0,
+      role: 'player',
+      team: 'B',
+      isAI: true,
+      aiLevel: opp.aiLevel || 'pro',
+      ownerSocketId: room.hostId,
+      connected: true,
+      colorIndex: opp.colorIndex ?? 1,
+      characterId: safeChar || 'marcus',
+      hatStyle: opp.hatStyle || 'none',
+      glasses: opp.glasses || 'off',
+      cueSkin: opp.cueSkin || 'royal',
+      avatar: getDefaultAvatarPose(1, room.settings.modeId)
+    };
+    room.aiLevel = aiMember.aiLevel;
+    room.settings.aiLevel = aiMember.aiLevel;
+    room.members.push(aiMember);
+    room.arenaQueue = [host.id, aiMember.id];
+  }
+
+  /**
+   * 🏆 錦標賽晉級後點選「出戰下一輪」：載入下一輪對手並立刻開打！
+   */
+  advanceTournamentNextMatch(socket) {
+    const room = this.getRoomBySocket(socket);
+    if (!room || room.roomType !== 'tournament' || !room.tournament) {
+      return { ok: false, error: '目前不在錦標賽中' };
+    }
+    if (room.tournament.status !== 'between_rounds') {
+      return { ok: false, error: '本場錦標賽尚未進入下一輪或已結束' };
+    }
+    room.tournament.status = 'active';
+    this.spawnTournamentOpponent(room);
+    this.startMatchInternal(room, { resetSeries: true });
+    this.broadcastRoomState(room);
+    return { ok: true, tournament: room.tournament };
   }
 
   /**
@@ -2015,6 +2109,7 @@ export class RoomManager {
     return {
       code: room.code,
       roomType: room.roomType,
+      tournament: room.tournament || null,
       hostId: room.hostId,
       settings: room.settings,
       status: room.status,

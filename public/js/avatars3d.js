@@ -53,9 +53,112 @@ export class AvatarManager3D {
 
     this.templates = {};
     this.loadingPromises = new Map();
+    this.remasteredMapCache = new Map();
     this.loader = new GLTFLoader();
 
     this.preloadCoreModels();
+  }
+
+  /**
+   * 🎬 方案 B：離屏 Canvas 一次快取精修角色臉部與西裝高解析貼圖（消除蠟像死白過曝、拉高五官眉眼與暖血色氣色、深邃精紡羊毛黑西裝！）
+   */
+  getRemasteredTexture(srcTex, kind, charId) {
+    if (!srcTex || !srcTex.image) return srcTex;
+    const key = `${charId}::${kind}::${srcTex.uuid}`;
+    if (this.remasteredMapCache.has(key)) return this.remasteredMapCache.get(key);
+
+    const img = srcTex.image;
+    const w = Math.min(1024, img.width || 512);
+    const h = Math.min(1024, img.height || 512);
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d');
+
+    ctx.save();
+    if (kind === 'head') {
+      // 消除蠟像過曝發白：強化五官眉眼明暗立體度與暖血色飽和度！
+      ctx.filter = 'contrast(1.18) saturate(1.18) brightness(0.87)';
+      ctx.drawImage(img, 0, 0, w, h);
+      ctx.filter = 'none';
+      // 柔和自然暖血色次表面疊加
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = 'rgba(255, 230, 218, 0.94)';
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = 'source-over';
+    } else {
+      // 薩維爾街高級深黑／深海藍訂製精紡西裝：壓深布料對比、讓紅領帶與翻領層次拉滿！
+      const isDarkTux = charId === 'james' || charId === 'olivia';
+      ctx.filter = isDarkTux
+        ? 'contrast(1.34) saturate(1.18) brightness(0.72)'
+        : 'contrast(1.24) saturate(1.14) brightness(0.80)';
+      ctx.drawImage(img, 0, 0, w, h);
+      ctx.filter = 'none';
+      // 細膩斜紋羊毛精紡微紋理（近距離特寫也有真實布料織感！）
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.024)';
+      for (let y = 0; y < h; y += 4) {
+        ctx.fillRect(0, y, w, 1);
+      }
+    }
+    ctx.restore();
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.flipY = srcTex.flipY;
+    tex.wrapS = srcTex.wrapS;
+    tex.wrapT = srcTex.wrapT;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    this.remasteredMapCache.set(key, tex);
+    return tex;
+  }
+
+  /**
+   * 🎬 方案 B：將 GLB 預設死霧材質昇華為 MeshPhysicalMaterial（皮膚法線微紋理＋暖血色 Sheen＋眼神濕潤 Clearcoat＋精紡羊毛光澤！）
+   */
+  remasterTemplateMaterials(template, charId) {
+    if (!template || template.userData._remastered) return;
+    template.userData._remastered = true;
+    template.traverse((obj) => {
+      if (!obj.isMesh || !obj.material) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      const upgraded = mats.map((m) => {
+        if (!m) return m;
+        const mName = String(m.name || '').toLowerCase();
+        if (/opacity|hair/.test(mName)) {
+          m.color = new THREE.Color('#dbd4cc');
+          m.roughness = 0.42;
+          m.metalness = 0.06;
+          m.alphaTest = 0.28;
+          m.depthWrite = true;
+          m.side = THREE.DoubleSide;
+          m.envMapIntensity = 0.78;
+          m.needsUpdate = true;
+          return m;
+        }
+        const isHeadOrSkin = /head|skin/.test(mName);
+        const remasteredMap = m.map ? this.getRemasteredTexture(m.map, isHeadOrSkin ? 'head' : 'body', charId) : null;
+        return new THREE.MeshPhysicalMaterial({
+          name: m.name,
+          map: remasteredMap || m.map || null,
+          normalMap: m.normalMap || null,
+          normalScale: isHeadOrSkin ? new THREE.Vector2(1.48, 1.48) : new THREE.Vector2(1.38, 1.38),
+          roughnessMap: m.roughnessMap || null,
+          metalnessMap: m.metalnessMap || null,
+          color: m.color ? m.color.clone() : new THREE.Color('#ffffff'),
+          roughness: isHeadOrSkin ? 0.54 : 0.78,
+          metalness: isHeadOrSkin ? 0.0 : 0.02,
+          sheen: isHeadOrSkin ? 0.38 : 0.54,
+          sheenRoughness: isHeadOrSkin ? 0.70 : 0.60,
+          sheenColor: new THREE.Color(isHeadOrSkin ? '#cc6c55' : '#40485c'),
+          clearcoat: isHeadOrSkin ? 0.16 : 0.0,
+          clearcoatRoughness: isHeadOrSkin ? 0.26 : 0.6,
+          envMapIntensity: isHeadOrSkin ? 0.72 : 0.54,
+          side: THREE.FrontSide
+        });
+      });
+      obj.material = Array.isArray(obj.material) ? upgraded : upgraded[0];
+    });
   }
 
   setBridgeStyle(style = 'auto') {
@@ -72,6 +175,7 @@ export class AvatarManager3D {
       this.loader.load(
         spec.url,
         (gltf) => {
+          this.remasterTemplateMaterials(gltf.scene, id);
           this.templates[id] = gltf.scene;
           this.onModelReady(id);
           resolve(gltf.scene);
@@ -241,6 +345,47 @@ export class AvatarManager3D {
           }
 
           bones.Head.attach(headMount);
+        }
+      }
+
+      // 👔 方案 B：為紳士正裝左胸西裝口袋掛載立體雙峰「純白真絲折疊口袋巾」（與方案 A 電影海報細節 1:1 呼應！）
+      if (!spec.isFemale && bones.Spine2) {
+        const chestMeshes = [];
+        clone.traverse((o) => { if (o.isMesh && o.visible) chestMeshes.push(o); });
+        const sp2Pos = new THREE.Vector3();
+        bones.Spine2.getWorldPosition(sp2Pos);
+        // 在 root 空間（+X 正前、+Y 向上、-Z 左胸側）從正前方射線精準偵測西裝左胸布面位置！
+        const rayOrigin = new THREE.Vector3(sp2Pos.x + 0.55, sp2Pos.y + 0.085, sp2Pos.z - 0.092);
+        const rc = new THREE.Raycaster(rayOrigin, new THREE.Vector3(-1, 0, 0), 0.05, 0.9);
+        const hits = rc.intersectObjects(chestMeshes, false);
+        if (hits.length > 0) {
+          const hitPt = hits[0].point;
+          const psGroup = new THREE.Group();
+          const silkMat = new THREE.MeshPhysicalMaterial({
+            color: '#f7f3eb',
+            roughness: 0.42,
+            sheen: 0.72,
+            sheenColor: new THREE.Color('#ffffff')
+          });
+          // 經典總統折＋雙尖折疊白絲口袋巾（薄而俐落、貼服胸口！）
+          const foldShape = new THREE.Shape();
+          foldShape.moveTo(-0.026, 0);
+          foldShape.lineTo(-0.020, 0.015);
+          foldShape.lineTo(-0.002, 0.009);
+          foldShape.lineTo(0.012, 0.019);
+          foldShape.lineTo(0.026, 0);
+          foldShape.closePath();
+          const psGeo = new THREE.ExtrudeGeometry(foldShape, { depth: 0.003, bevelEnabled: true, bevelThickness: 0.001, bevelSize: 0.001, bevelSegments: 2 });
+          psGeo.center();
+          const psMesh = new THREE.Mesh(psGeo, silkMat);
+          // 平面法線原本面向 +Z，轉 90° 面向 +X（微向左胸弧度偏轉 16°！）
+          psMesh.rotation.y = Math.PI / 2 - 0.24;
+          psMesh.rotation.x = 0.08;
+          psGroup.add(psMesh);
+          psGroup.position.set(hitPt.x + 0.005, hitPt.y, hitPt.z);
+          root.add(psGroup);
+          root.updateMatrixWorld(true);
+          bones.Spine2.attach(psGroup);
         }
       }
 
@@ -2022,37 +2167,54 @@ export class AvatarManager3D {
         const rPole = new THREE.Vector3(rightX * 0.82 - fwdX * 0.15, -0.58, rightZ * 0.82 - fwdZ * 0.15);
         this.solveArmIK(entry, 'R', rTarget, rPole, 'smoke_hold', 0, null, 0, { x: sX, y: sY, z: sZ, blend: 1 });
 
-        // 3D 白色上升煙霧粒子噴射（吞雲吐霧口吐煙圈 ＋ 菸頭嫋嫋細煙！）
+        // 🚬 多層次真實捲曲 3D 煙霧系統（大口吐出濃白主煙流＋外層飄散淡藍灰煙霧雲＋菸頭持續細煙絲！）
         if (ctx?.spawnSmoke) {
           entry.smokeEmitCooldown = Math.max(0, (entry.smokeEmitCooldown || 0) - dt);
-          if (smokeU >= 0.49 && smokeU <= 0.80 && entry.smokeEmitCooldown <= 0) {
-            entry.smokeEmitCooldown = 0.068;
+          entry.tipSmokeCooldown = Math.max(0, (entry.tipSmokeCooldown || 0) - dt);
+          if (smokeU >= 0.46 && smokeU <= 0.84 && entry.smokeEmitCooldown <= 0) {
+            entry.smokeEmitCooldown = 0.044;
             const mouthWorld = new THREE.Vector3()
               .copy(headPos)
               .addScaledVector(fwdAxis, 0.13)
               .addScaledVector(upAxis, -0.035);
             const exhaleDir = new THREE.Vector3(
-              fwdX * 0.76 + (Math.random() - 0.5) * 0.22,
-              0.52 + Math.random() * 0.18,
-              fwdZ * 0.76 + (Math.random() - 0.5) * 0.22
+              fwdX * 0.78 + (Math.random() - 0.5) * 0.26,
+              0.48 + Math.random() * 0.24,
+              fwdZ * 0.78 + (Math.random() - 0.5) * 0.26
             ).normalize();
+            // 內層濃郁乳白主煙流
             ctx.spawnSmoke(mouthWorld, exhaleDir, {
-              speed: 0.44 + Math.random() * 0.14,
-              scale: 0.082,
-              grow: 0.48,
-              life: 2.35,
-              opacity: 0.58
+              speed: 0.46 + Math.random() * 0.18,
+              scale: 0.078,
+              maxScale: 0.46,
+              life: 2.65,
+              opacity: 0.56,
+              color: '#eef3fa'
             });
-          } else if (entry.cigarEmberTip && entry.smokeEmitCooldown <= 0) {
-            entry.smokeEmitCooldown = 0.20;
+            // 外層大面積柔霧捲曲白煙雲（隨燈光拉出真實煙霧繚繞感！）
+            if (Math.random() < 0.72) {
+              ctx.spawnSmoke(mouthWorld, exhaleDir, {
+                speed: 0.30 + Math.random() * 0.14,
+                scale: 0.115,
+                maxScale: 0.74,
+                life: 3.45,
+                opacity: 0.32,
+                color: '#d4dfec'
+              });
+            }
+          }
+          // 菸頭燃燒處持續嫋嫋上升細長青白煙絲
+          if (entry.cigarEmberTip && entry.tipSmokeCooldown <= 0) {
+            entry.tipSmokeCooldown = 0.13;
             const tipW = new THREE.Vector3();
             entry.cigarEmberTip.getWorldPosition(tipW);
-            ctx.spawnSmoke(tipW, new THREE.Vector3(0, 1, 0), {
-              speed: 0.16,
-              scale: 0.034,
-              grow: 0.24,
-              life: 1.55,
-              opacity: 0.34
+            ctx.spawnSmoke(tipW, new THREE.Vector3((Math.random() - 0.5) * 0.12, 1, (Math.random() - 0.5) * 0.12).normalize(), {
+              speed: 0.17,
+              scale: 0.030,
+              maxScale: 0.26,
+              life: 2.1,
+              opacity: 0.34,
+              color: '#dde6f2'
             });
           }
         }
@@ -2365,17 +2527,17 @@ export class AvatarManager3D {
         if (ctx?.spawnSmoke) {
           entry.vipSmokeEmitCooldown = Math.max(0, (entry.vipSmokeEmitCooldown || 0) - dt);
           if (vipExhale && entry.vipSmokeEmitCooldown <= 0) {
-            entry.vipSmokeEmitCooldown = 0.20;
+            entry.vipSmokeEmitCooldown = 0.11;
             const mW = new THREE.Vector3().copy(headP).addScaledVector(fwdAxis, 0.12).addScaledVector(upAxis, -0.03);
-            ctx.spawnSmoke(mW, new THREE.Vector3(fwdX * 0.52, 0.75, fwdZ * 0.52).normalize(), {
-              speed: 0.26, scale: 0.068, grow: 0.40, life: 2.4, opacity: 0.40
+            ctx.spawnSmoke(mW, new THREE.Vector3(fwdX * 0.48 + (Math.random() - 0.5) * 0.2, 0.78, fwdZ * 0.48 + (Math.random() - 0.5) * 0.2).normalize(), {
+              speed: 0.28, scale: 0.072, maxScale: 0.52, life: 2.9, opacity: 0.42, color: '#dde6f2'
             });
           } else if (entry.cigarEmberTip && entry.vipSmokeEmitCooldown <= 0) {
-            entry.vipSmokeEmitCooldown = 0.58;
+            entry.vipSmokeEmitCooldown = 0.36;
             const tW = new THREE.Vector3();
             entry.cigarEmberTip.getWorldPosition(tW);
             ctx.spawnSmoke(tW, new THREE.Vector3(0, 1, 0), {
-              speed: 0.14, scale: 0.032, grow: 0.22, life: 1.8, opacity: 0.24
+              speed: 0.14, scale: 0.032, maxScale: 0.28, life: 2.1, opacity: 0.26, color: '#d8e2ef'
             });
           }
         }

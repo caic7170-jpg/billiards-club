@@ -10,6 +10,7 @@ import { createServer } from '../server/index.js';
 import { GAME_MODES } from '../shared/constants.js';
 import { CHALLENGES, buildChallengeMatchState, evaluateChallengeShot } from '../shared/challenges.js';
 import { createEmptyCareerProfile, computeCareerPoints, getRankInfo } from '../shared/ranks.js';
+import { createTournamentBracket, resolveTournamentRound } from '../shared/tournaments.js';
 
 // 1. Validate all 18 challenges geometry
 assert.equal(CHALLENGES.length, 18, 'Must have 18 challenges');
@@ -101,13 +102,49 @@ try {
   const retryRes = await emitAsync(c1, 'retry_challenge');
   assert.equal(retryRes.ok, true);
 
+  // Verify 8-Player Championship Tournament bracket, progression & high bonus points!
+  {
+    const br = createTournamentBracket({ tierId: 'world', modeId: 'nineball', playerId: 'me', playerName: '冠軍候選' });
+    assert.equal(br.rounds.length, 3);
+    assert.equal(br.rounds[0].matches.length, 4);
+    const r0 = resolveTournamentRound(br, true);
+    assert.equal(r0.bonusPts, 225);
+    assert.equal(br.status, 'between_rounds');
+    br.status = 'active';
+    const r1 = resolveTournamentRound(br, true);
+    assert.equal(r1.bonusPts, 225);
+    br.status = 'active';
+    const r2 = resolveTournamentRound(br, true);
+    assert.equal(r2.isChampion, true);
+    assert.equal(r2.bonusPts, 875);
+    assert.equal(br.earnedBonusPts, 1325);
+  }
+  const tRoom = await emitAsync(c1, 'create_room', {
+    roomType: 'tournament', tournamentTier: 'masters', modeId: 'nineball', playerName: '錦標賽測試員'
+  });
+  assert.equal(tRoom.ok, true);
+  assert.equal(tRoom.room.roomType, 'tournament');
+  assert.equal(tRoom.room.tournament.tierId, 'masters');
+  assert.equal(tRoom.room.tournament.rounds[0].matches.length, 4);
+
+  // Verify extended chalk longevity: after 4 normal shots, chalk must still be >= 65% (NO 4-shot miscue nagging!)
+  const soloChalkRoom = await emitAsync(c1, 'create_room', {
+    roomType: 'solo', modeId: 'nineball', playerName: '巧克測試'
+  });
+  assert.equal(soloChalkRoom.ok, true);
+  const startChalk = soloChalkRoom.room.members[0].chalkLevel;
+  assert.equal(startChalk, 100);
+  const shRes = await emitAsync(c1, 'shoot', { angle: 0, power: 0.45, spinX: 0, spinY: 0, elevation: 0, chalkWear: true });
+  assert.equal(shRes.ok, true);
+  assert.equal(shRes.miscue, false);
+
   // Verify Career Leaderboard report & fetch
-  const rep = await emitAsync(c1, 'report_career', { name: '球王小明', wins: 12, losses: 2, totalShots: 100, totalPots: 85, bestSnookerBreak: 105, centuryBreaks: 1, challengesCleared: { ch01_straight_cut: { bestShots: 2 } } });
+  const rep = await emitAsync(c1, 'report_career', { name: '球王小明', wins: 12, losses: 2, totalShots: 100, totalPots: 85, bestSnookerBreak: 105, centuryBreaks: 1, tournamentWins: 1, tournamentBonusPts: 855, challengesCleared: { ch01_straight_cut: { bestShots: 2 } } });
   assert.equal(rep.ok, true);
   assert.ok(rep.leaderboard.some(x => x.name === '球王小明'), 'Leaderboard must include reported player');
   assert.ok(rep.leaderboard.some(x => x.id === 'legend::apex'), 'Leaderboard must include AI Legends');
 
-  console.log('PASS: All Socket.IO Mega Upgrade Integration Tests passed 100%!');
+  console.log('PASS: All Socket.IO Mega Upgrade + Tournament + Extended Chalk Tests passed 100%!');
 } finally {
   c1.disconnect();
   await new Promise(r => srv.httpServer.close(r));

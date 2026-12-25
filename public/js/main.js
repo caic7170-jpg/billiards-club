@@ -263,6 +263,39 @@ const ui = new UIController({
       if (!res?.ok && res?.error) ui.showToast(res.error);
     });
   },
+  onStartTournament(opts) {
+    ui.showHomeError('');
+    sound.ensureContext();
+    if (opts.playerName) {
+      applyPrefsPatch({ playerName: opts.playerName });
+      if (careerProfile) {
+        careerProfile.name = opts.playerName;
+        saveCareerAndSync();
+      }
+    }
+    const rank = getRankInfo(careerProfile);
+    socket.emit('create_room', {
+      roomType: 'tournament',
+      ...opts,
+      rankBadge: `${rank.tier.icon} ${rank.tier.name}`
+    }, (res) => {
+      if (!res?.ok) {
+        ui.showHomeError(res?.error || '錦標賽報名失敗');
+        if (res?.error) ui.showToast(res.error);
+      } else {
+        ui.showToast(`👑 已報名【${res.room?.tournament?.tierName || '俱樂部錦標賽'}】八強戰開打！`);
+      }
+    });
+  },
+  onTournamentNextRound() {
+    sound.ensureContext();
+    socket.emit('tournament_next_round', (res) => {
+      if (!res?.ok && res?.error) ui.showToast(res.error);
+      else if (res?.tournament) {
+        ui.showToast(`🔥 進入【${res.tournament.roundName}】迎戰 ${res.tournament.currentOpponent?.name || '強敵'}！`);
+      }
+    });
+  },
   onUseExtension() {
     sound.ensureContext();
     socket.emit('use_extension', (res) => {
@@ -516,36 +549,65 @@ if (urlRoom) ui.prefillRoomCode(urlRoom);
 ui.setCameraButtons(scene3d.cameraMode);
 ui.setMutedButton(false);
 
-function applyAllPrefs(syncAppearance = false) {
-  const qMode = prefs.qualityMode || (prefs.highQuality === false ? 'pro120' : 'cinema');
-  scene3d.setQualityMode(qMode);
-  scene3d.setVenueTheme(prefs.venueTheme || 'whiskey');
-  scene3d.setBridgeStyle(prefs.bridgeStyle || 'auto');
-  scene3d.setFeltTheme(prefs.feltTheme);
-  scene3d.setCueSkin(prefs.cueSkin);
-  scene3d.setCueBallStyle(prefs.cueBallStyle || 'pro_dots');
-  scene3d.setShowcaseAvatar({
-    characterId: prefs.characterId || 'james',
-    hatStyle: prefs.hatStyle || 'none',
-    glasses: prefs.glasses || 'off',
-    cueSkin: prefs.cueSkin || 'classic',
-    colorIndex: prefs.colorIndex ?? 0
-  });
-  sound.setSfxVolume((prefs.sfxVolume ?? 90) / 100);
-  sound.setBgmVolume((prefs.bgmVolume ?? 65) / 100);
-  sound.setRefereeVoice(prefs.refereeVoice ?? true);
-  if (prefs.bgmEnabled) {
-    sound.ensureContext();
-    sound.setBGM(true);
-  } else {
-    sound.setBGM(false);
+function applyAllPrefs(syncAppearance = false, changedKeys = null) {
+  // 零卡頓局部更新：只有實際變動的項目才會呼叫對應 3D／音效系統（調音量、靈敏度、開關勾選 0ms 零重繪！）
+  const has = (k) => !changedKeys || changedKeys.has(k);
+
+  if (has('qualityMode') || has('highQuality')) {
+    const qMode = prefs.qualityMode || (prefs.highQuality === false ? 'pro120' : 'cinema');
+    scene3d.setQualityMode(qMode);
+  }
+  if (has('venueTheme')) {
+    scene3d.setVenueTheme(prefs.venueTheme || 'whiskey');
+  }
+  if (has('bridgeStyle')) {
+    scene3d.setBridgeStyle(prefs.bridgeStyle || 'auto');
+  }
+  if (has('feltTheme')) {
+    scene3d.setFeltTheme(prefs.feltTheme);
+  }
+  if (has('cueSkin')) {
+    scene3d.setCueSkin(prefs.cueSkin);
+  }
+  if (has('cueBallStyle')) {
+    scene3d.setCueBallStyle(prefs.cueBallStyle || 'pro_dots');
+  }
+  if (has('characterId') || has('bodyType') || has('hatStyle') || has('glasses') || has('cueSkin') || has('colorIndex')) {
+    scene3d.setShowcaseAvatar({
+      characterId: prefs.characterId || 'james',
+      hatStyle: prefs.hatStyle || 'none',
+      glasses: prefs.glasses || 'off',
+      cueSkin: prefs.cueSkin || 'classic',
+      colorIndex: prefs.colorIndex ?? 0
+    });
+  }
+  if (has('sfxVolume')) {
+    sound.setSfxVolume((prefs.sfxVolume ?? 90) / 100);
+  }
+  if (has('bgmVolume')) {
+    sound.setBgmVolume((prefs.bgmVolume ?? 65) / 100);
+  }
+  if (has('refereeVoice')) {
+    sound.setRefereeVoice(prefs.refereeVoice ?? true);
+  }
+  if (has('bgmEnabled')) {
+    if (prefs.bgmEnabled) {
+      sound.ensureContext();
+      sound.setBGM(true);
+    } else {
+      sound.setBGM(false);
+    }
   }
   if (roomState) {
-    localAimGuideOverride = prefs.aimGuide;
-    scene3d.setAimGuideMode(prefs.aimGuide);
-    ui.setAimGuideButton(prefs.aimGuide);
-    const activeChalkOwner = getActiveLocalChalkOwner(roomState);
-    ui.setChalkLevelUI(activeChalkOwner?.chalkLevel ?? 100, prefs.chalkWear !== false);
+    if (has('aimGuide')) {
+      localAimGuideOverride = prefs.aimGuide;
+      scene3d.setAimGuideMode(prefs.aimGuide);
+      ui.setAimGuideButton(prefs.aimGuide);
+    }
+    if (has('chalkWear')) {
+      const activeChalkOwner = getActiveLocalChalkOwner(roomState);
+      ui.setChalkLevelUI(activeChalkOwner?.chalkLevel ?? 100, prefs.chalkWear !== false);
+    }
     if (syncAppearance) {
       socket.emit('update_appearance', {
         cueSkin: prefs.cueSkin,
@@ -570,10 +632,15 @@ function getActiveLocalChalkOwner(room) {
 }
 
 function applyPrefsPatch(patch) {
-  const appearanceChanged = ('cueSkin' in patch) || ('hatStyle' in patch) || ('glasses' in patch) || ('colorIndex' in patch) || ('characterId' in patch) || ('bodyType' in patch);
+  const changed = new Set();
+  for (const [k, v] of Object.entries(patch || {})) {
+    if (prefs[k] !== v) changed.add(k);
+  }
+  if (changed.size === 0) return;
+  const appearanceChanged = changed.has('cueSkin') || changed.has('hatStyle') || changed.has('glasses') || changed.has('colorIndex') || changed.has('characterId') || changed.has('bodyType');
   prefs = { ...prefs, ...patch };
   savePrefs();
-  applyAllPrefs(appearanceChanged);
+  applyAllPrefs(appearanceChanged, changed);
 }
 
 // 頁面啟動即自動套用玩家上次記憶的畫質、外觀、靈敏度與生涯資料！
@@ -701,8 +768,8 @@ socket.on('room_state', (room) => {
     }
 
     const myTurnNow = canControlCurrentTurn();
-    // 線上房與人機對戰輪流切視角：輪到對手／AI 時自動退回「🚶 走動觀察」繞桌看對手打球；輪到自己時自動切回「瞄準」
-    if ((room.roomType === 'online' || room.roomType === 'vs_ai') && room.match.phase !== 'simulating' && room.match.phase !== 'frame_over') {
+    // 線上房、人機對戰與錦標賽輪流切視角：輪到對手／AI 時自動退回「🚶 走動觀察」繞桌看對手打球；輪到自己時自動切回「瞄準」
+    if ((room.roomType === 'online' || room.roomType === 'vs_ai' || room.roomType === 'tournament') && room.match.phase !== 'simulating' && room.match.phase !== 'frame_over') {
       if (wasMyTurnLastState !== myTurnNow) {
         if (myTurnNow && preferredCameraMode === 'walk') {
           preferredCameraMode = 'fp';
@@ -719,7 +786,7 @@ socket.on('room_state', (room) => {
         }
         wasMyTurnLastState = myTurnNow;
       }
-    } else if (room.roomType !== 'online' && room.roomType !== 'vs_ai' && wasMyTurnLastState === null) {
+    } else if (room.roomType !== 'online' && room.roomType !== 'vs_ai' && room.roomType !== 'tournament' && wasMyTurnLastState === null) {
       preferredCameraMode = 'fp';
       wasMyTurnLastState = true;
     }
@@ -875,9 +942,39 @@ socket.on('avatar_chalk_rub', ({ id, chalkLevel = 100 }) => {
 
 socket.on('avatar_smoke', ({ id, name }) => {
   const isSelf = id === mySocketId || (roomState?.roomType === 'local2p');
-  scene3d.triggerAvatarSmoke(id);
+  scene3d.triggerAvatarSmoke(id, isSelf);
   sound.playSmokeSound();
   ui.showToast(isSelf ? '🚬 點了一支菸，吞雲吐霧放鬆一下～' : `🚬 ${name} 正在從容地抽菸思考球路...`);
+});
+
+// 👑 俱樂部 8 強錦標賽輪次結算與巨額段位獎勵積分入帳！
+socket.on('tournament_update', ({ tournament, roundResult }) => {
+  if (!tournament || !roundResult || !careerProfile) return;
+  const prevRankId = getRankInfo(careerProfile).tier.id;
+  if (roundResult.bonusPts > 0) {
+    careerProfile.tournamentBonusPts = (careerProfile.tournamentBonusPts || 0) + roundResult.bonusPts;
+  }
+  if (roundResult.playerWon) {
+    careerProfile.tournamentMatchWins = (careerProfile.tournamentMatchWins || 0) + 1;
+  }
+  if (roundResult.isChampion) {
+    careerProfile.tournamentWins = (careerProfile.tournamentWins || 0) + 1;
+    sound.playChallengeClear();
+    sound.playAudienceReaction('big');
+    scene3d.triggerAudienceCheer('big');
+    ui.showToast(`👑 恭喜稱霸【${tournament.tierName}】！狂領 +${roundResult.bonusPts} 巨額獎勵積分！`);
+  } else if (roundResult.playerWon) {
+    ui.showToast(`🔥 錦標賽晉級（${roundResult.placementLabel}）！獲得 +${roundResult.bonusPts} 額外積分！`);
+  } else if (roundResult.bonusPts > 0) {
+    ui.showToast(`🏁 ${roundResult.placementLabel} · 獲得 +${roundResult.bonusPts} 錦標賽獎勵積分`);
+  }
+  const nextRank = getRankInfo(careerProfile);
+  if (nextRank.tier.id !== prevRankId) {
+    sound.playChallengeClear();
+    ui.showToast(`🎉 段位晉升！解鎖【${nextRank.tier.icon} ${nextRank.tier.name}】稱號！`);
+  }
+  saveCareerAndSync();
+  ui.renderTournamentModal(tournament);
 });
 
 socket.on('chat_message', (msg) => {

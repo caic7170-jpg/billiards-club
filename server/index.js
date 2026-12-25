@@ -98,6 +98,11 @@ export function createServer({ port = Number(process.env.PORT) || 3000 } = {}) {
       if (typeof cb === 'function') cb(res);
     });
 
+    socket.on('tournament_next_round', (cb) => {
+      const res = roomManager.advanceTournamentNextMatch(socket);
+      if (typeof cb === 'function') cb(res);
+    });
+
     socket.on('report_career', (profile, cb) => {
       const res = roomManager.reportCareerProfile(socket, profile);
       if (typeof cb === 'function') cb(res);

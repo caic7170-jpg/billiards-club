@@ -29,6 +29,9 @@ export function createEmptyCareerProfile(name = '球手 1') {
     masseShots: 0,
     snookerEscapes: 0,
     raceTrophies: 0,
+    tournamentWins: 0,
+    tournamentMatchWins: 0,
+    tournamentBonusPts: 0,
     doublesWins: 0,
     bestBreakSpeedKmh: 0,
     modeStats: {
@@ -56,6 +59,8 @@ export function computeCareerPoints(profile) {
     (profile.centuryBreaks || 0) * 120 +
     (profile.max147Count || 0) * 500 +
     (profile.raceTrophies || 0) * 90 +
+    (profile.tournamentWins || 0) * 120 +
+    (profile.tournamentBonusPts || 0) +
     (profile.doublesWins || 0) * 30 +
     Math.min(200, Math.floor((profile.totalPots || 0) * 1.5));
   return Math.max(0, Math.round(pts));

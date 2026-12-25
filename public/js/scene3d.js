@@ -30,19 +30,19 @@ export const VENUE_THEMES = {
     bg: '#120d0c',
     fog: '#120d0c',
     fogDensity: 0.032,
-    exposure: 1.12,
-    hemiSky: '#ffe6c8',
-    hemiGround: '#221814',
-    hemiInt: 0.62,
-    hallColor: '#ffd7a6',
-    hallInt: 1.28,
-    rimWarmColor: '#ffe2b8',
-    rimWarmInt: 0.85,
-    rimCoolColor: '#9dc2f0',
-    rimCoolInt: 0.38,
+    exposure: 1.08,
+    hemiSky: '#ffe2c2',
+    hemiGround: '#1e1410',
+    hemiInt: 0.48,
+    hallColor: '#ffd4a0',
+    hallInt: 0.84,
+    rimWarmColor: '#ffdfb4',
+    rimWarmInt: 0.82,
+    rimCoolColor: '#8eb4e2',
+    rimCoolInt: 0.28,
     lampColor: '#fff0d6',
     lampInt: 3.7,
-    wallLightInt: 1.45,
+    wallLightInt: 1.40,
     wallUpper: '#211715',
     floorTint: '#ffffff',
     wainscotTint: '#ffffff',
@@ -191,9 +191,10 @@ export class BilliardsScene3D {
       this.composer = null;
     }
 
-    // 球體快取與球袋可視進球快取
+    // 球體快取、球桌程序化貼圖快取（切換球類／桌布 < 3ms 零卡頓！）與球袋可視進球快取
     this.ballMeshes = new Map(); // id -> { mesh, shadow, radius, lastX, lastZ }
     this.ballTextureCache = new Map();
+    this.tableTexCache = new Map();
     this.pocketNetMeshes = new Map(); // id -> { mesh, pocketId }
     this.ballShadowTexture = this.createSoftShadowTexture();
 
@@ -214,7 +215,10 @@ export class BilliardsScene3D {
     this.chalkFxList = [];
     this.dustParticles = [];
     this.smokePuffs = [];
-    this.smokeTexture = this.createSmokeTexture();
+    this.smokeTextures = [0, 1, 2].map(v => this.createSmokeTexture(v));
+    this.smokeTexture = this.smokeTextures[0];
+    this.fpSmokeTimer = 0;
+    this.fpSmokeEmitCooldown = 0;
     this.pocketGlowList = [];
     this.burnMarkList = [];
     this.impactSparkList = [];
@@ -308,7 +312,10 @@ export class BilliardsScene3D {
   }
 
   setQualityMode(mode = 'cinema') {
-    this.qualityMode = ['cinema', 'pro120', 'fast'].includes(mode) ? mode : 'cinema';
+    const next = ['cinema', 'pro120', 'fast'].includes(mode) ? mode : 'cinema';
+    if (this.qualityMode === next && this._qualityApplied) return;
+    this._qualityApplied = true;
+    this.qualityMode = next;
     this.highQuality = this.qualityMode === 'cinema';
     this.resize();
   }
@@ -349,21 +356,22 @@ export class BilliardsScene3D {
    * 建造高級暗黑紳士酒館（雕花實木護牆板、復古酒館圓桌椅與威士忌酒杯、高櫃球桿牆與暖金壁燈光影）
    */
   buildClubRoom() {
-    // 溫暖高對比暗黑酒館電影光影 ＋ V7 人物專屬三點輪廓補光（支援三套球館場景即時一鍵切換！）
-    const hemi = new THREE.HemisphereLight('#ffe6c8', '#221814', 0.62);
+    // 🎬 方案 B：倫勃朗電影三點式人像光影（壓低死白正面泛光、拉出五官鼻樑與下顎立體明暗、壁爐暖橘輪廓逆光！）
+    const hemi = new THREE.HemisphereLight('#ffe2c2', '#1e1410', 0.48);
     this.scene.add(hemi);
 
-    const hallGlow = new THREE.PointLight('#ffd7a6', 1.28, 18, 1.45);
+    const hallGlow = new THREE.PointLight('#ffd4a0', 0.84, 18, 1.45);
     hallGlow.position.set(0, 3.15, 0);
     this.scene.add(hallGlow);
 
-    // V7：主暖金輪廓側光 ＋ 柔和冷青補光（專為深灰／午夜西裝勾勒立體高級布料高光！）
-    const charRimWarm = new THREE.DirectionalLight('#ffe2b8', 0.85);
-    charRimWarm.position.set(-3.6, 3.4, 2.8);
+    // 主光：高側位暖琥珀鍵光（塑出真實立體臉頰陰影與眉骨高光，告別死白平面假人！）
+    const charRimWarm = new THREE.DirectionalLight('#ffdfb4', 0.82);
+    charRimWarm.position.set(-2.4, 3.1, 1.35);
     this.scene.add(charRimWarm);
 
-    const charRimCool = new THREE.DirectionalLight('#9dc2f0', 0.38);
-    charRimCool.position.set(3.8, 2.6, -3.2);
+    // 輔光：柔和冷藍側補光（輕柔托起暗部細節、不把陰影打平！）
+    const charRimCool = new THREE.DirectionalLight('#8eb4e2', 0.28);
+    charRimCool.position.set(3.8, 2.2, 2.2);
     this.scene.add(charRimCool);
 
     // 兩盞主吊燈聚光（呈現飽滿深邃賽用球呢色澤、銳利球體陰影與高光！）
@@ -381,9 +389,9 @@ export class BilliardsScene3D {
     this.lampLights = [makeLampLight(-0.85), makeLampLight(0.85)];
     this.roomLights = { hemi, hallGlow, charRimWarm, charRimCool, wallLights: [] };
 
-    // 微弱暖色側面輪廓補光，勾勒西裝肩線、禮帽邊緣與實木球桌桌腳立體木紋
-    const rimFill = new THREE.DirectionalLight('#ffd9b3', 0.48);
-    rimFill.position.set(-2.2, 2.8, 2.6);
+    // 輪廓光：來自後方石砌壁爐方向的暖橘金背光（為主角髮絲、西裝肩線與翻領勾勒電影級金邊！）
+    const rimFill = new THREE.DirectionalLight('#ff9e4a', 0.96);
+    rimFill.position.set(2.8, 2.35, -3.8);
     this.scene.add(rimFill);
 
     // 桌身下半部暖木地板反光補光（讓精雕桌腳、編織球袋與黃銅護角在暗調酒館中依然清晰有層次）
@@ -1036,6 +1044,8 @@ export class BilliardsScene3D {
    */
   setVenueTheme(themeId = 'whiskey') {
     const key = VENUE_THEMES[themeId] ? themeId : 'whiskey';
+    if (this.venueTheme === key && this._venueApplied) return;
+    this._venueApplied = true;
     this.venueTheme = key;
     const cfg = VENUE_THEMES[key];
 
@@ -1694,16 +1704,25 @@ export class BilliardsScene3D {
     const sideCut = t.sideGap + 0.056;        // 中袋護口在木框上的延伸接合距離
 
     // =========================================================================
-    // 共用博物館級 PBR 擬真材質（2K 山形木紋凹凸清漆、真實法線球呢、拉絲金屬粗糙度、手縫真皮）
+    // 共用博物館級 PBR 擬真材質（全面快取 2K 實木、球呢法線、金屬粗糙度與真皮貼圖，切換球類／桌布 < 3ms 零卡頓！）
     // =========================================================================
-    const woodTex = this.createRailWoodTexture(t.railWood);
-    woodTex.wrapS = THREE.RepeatWrapping;
-    woodTex.wrapT = THREE.RepeatWrapping;
-    const woodBumpTex = this.createWoodBumpTexture();
-    const feltNormalTex = this.createFeltNormalTexture();
-    const metalRoughTex = this.createBrushedMetalRoughnessTexture();
-    const leatherBumpTex = this.createLeatherBumpTexture();
-    const stitchedLeatherTex = this.createStitchedLeatherTexture(isAmerican);
+    const cachedTex = (k, factory) => {
+      if (this.tableTexCache.has(k)) return this.tableTexCache.get(k);
+      const tx = factory();
+      this.tableTexCache.set(k, tx);
+      return tx;
+    };
+    const woodTex = cachedTex(`railWood::${t.railWood}`, () => {
+      const tx = this.createRailWoodTexture(t.railWood);
+      tx.wrapS = THREE.RepeatWrapping;
+      tx.wrapT = THREE.RepeatWrapping;
+      return tx;
+    });
+    const woodBumpTex = cachedTex('woodBump', () => this.createWoodBumpTexture());
+    const feltNormalTex = cachedTex('feltNormal', () => this.createFeltNormalTexture());
+    const metalRoughTex = cachedTex('metalRough', () => this.createBrushedMetalRoughnessTexture());
+    const leatherBumpTex = cachedTex('leatherBump', () => this.createLeatherBumpTexture());
+    const stitchedLeatherTex = cachedTex(`stitchedLeather::${isAmerican ? 'us' : 'uk'}`, () => this.createStitchedLeatherTexture(isAmerican));
 
     const woodMat = new THREE.MeshPhysicalMaterial({
       map: woodTex,
@@ -1783,7 +1802,7 @@ export class BilliardsScene3D {
     // =========================================================================
     // 1. 真實挖孔石板＋賽用 Simonis/Strachan 法線織紋球呢主桌面（6 個實體中空圓洞！）
     // =========================================================================
-    const feltTex = this.createFeltTexture(modeId);
+    const feltTex = cachedTex(`felt::${modeId}::${this.feltTheme}`, () => this.createFeltTexture(modeId));
     const feltMat = new THREE.MeshPhysicalMaterial({
       map: feltTex,
       normalMap: feltNormalTex,
@@ -4439,29 +4458,56 @@ export class BilliardsScene3D {
   }
 
   /**
-   * 🚬 建立柔邊多層 3D 抽菸飄散煙霧貼圖與即時吐煙粒子系統
+   * 🚬 建立 3 款不規則有機捲曲煙絲貼圖（告別圓點感，呈現真實繚繞菸霧質感！）
    */
-  createSmokeTexture() {
+  createSmokeTexture(variant = 0) {
     const c = document.createElement('canvas');
-    c.width = 128;
-    c.height = 128;
+    c.width = 192;
+    c.height = 192;
     const ctx = c.getContext('2d');
-    ctx.clearRect(0, 0, 128, 128);
-    const puffs = [
-      [64, 64, 52, 0.34],
-      [48, 54, 34, 0.22],
-      [80, 58, 32, 0.22],
-      [62, 46, 28, 0.18]
+    ctx.clearRect(0, 0, 192, 192);
+
+    const patterns = [
+      // 款 0：飄逸 S 型捲曲菸絲雲
+      [
+        [94, 96, 68, 46, 0.26, 0.35],
+        [72, 76, 48, 30, 0.24, -0.55],
+        [118, 86, 46, 32, 0.22, 0.72],
+        [88, 122, 52, 28, 0.18, -0.25],
+        [104, 62, 36, 22, 0.20, 0.40]
+      ],
+      // 款 1：擴散翻騰吐煙雲團
+      [
+        [96, 98, 72, 56, 0.24, -0.20],
+        [68, 92, 42, 36, 0.22, 0.65],
+        [124, 102, 44, 34, 0.22, -0.45],
+        [96, 66, 46, 30, 0.20, 0.15],
+        [82, 124, 38, 28, 0.16, 0.50]
+      ],
+      // 款 2：斜拉嫋嫋細煙帶
+      [
+        [96, 96, 76, 36, 0.26, -0.62],
+        [74, 114, 44, 24, 0.22, -0.40],
+        [116, 76, 46, 26, 0.22, -0.80],
+        [98, 92, 34, 34, 0.18, 0.20]
+      ]
     ];
-    for (const [x, y, r, a] of puffs) {
-      const g = ctx.createRadialGradient(x, y, 2, x, y, r);
-      g.addColorStop(0, `rgba(235, 240, 248, ${a})`);
-      g.addColorStop(0.55, `rgba(215, 224, 236, ${a * 0.45})`);
-      g.addColorStop(1, 'rgba(200, 210, 225, 0)');
+    const blobs = patterns[variant % patterns.length];
+    for (const [x, y, rx, ry, a, rot] of blobs) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(rot);
+      ctx.scale(1, ry / rx);
+      const g = ctx.createRadialGradient(0, 0, 2, 0, 0, rx);
+      g.addColorStop(0, `rgba(244, 248, 255, ${a})`);
+      g.addColorStop(0.45, `rgba(224, 233, 246, ${a * 0.58})`);
+      g.addColorStop(0.78, `rgba(202, 214, 232, ${a * 0.20})`);
+      g.addColorStop(1, 'rgba(190, 204, 224, 0)');
       ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.arc(0, 0, rx, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
     }
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -4469,31 +4515,35 @@ export class BilliardsScene3D {
   }
 
   spawnSmokePuff(worldPos, dirVec = null, opts = {}) {
-    if (this.smokePuffs.length > 48) return;
+    if (this.smokePuffs.length > 110) return;
+    const tex = this.smokeTextures[Math.floor(Math.random() * this.smokeTextures.length)] || this.smokeTexture;
     const mat = new THREE.SpriteMaterial({
-      map: this.smokeTexture,
+      map: tex,
       transparent: true,
-      opacity: opts.opacity ?? 0.36,
+      opacity: 0,
       depthWrite: false,
-      color: opts.color || '#e5ecf5'
+      color: opts.color || '#e8eff8'
     });
+    mat.rotation = Math.random() * Math.PI * 2;
     const sp = new THREE.Sprite(mat);
     sp.position.copy(worldPos);
-    const startScale = opts.scale ?? 0.065;
+    const startScale = opts.scale ?? 0.072;
     sp.scale.set(startScale, startScale, 1);
     this.fxGroup.add(sp);
     const d = dirVec || new THREE.Vector3(0, 1, 0);
+    const spd = opts.speed ?? 0.28;
     this.smokePuffs.push({
       sprite: sp,
-      vx: d.x * (opts.speed ?? 0.26) + (Math.random() - 0.5) * 0.05,
-      vy: Math.max(0.08, d.y * (opts.speed ?? 0.26) + 0.14),
-      vz: d.z * (opts.speed ?? 0.26) + (Math.random() - 0.5) * 0.05,
+      vx: d.x * spd + (Math.random() - 0.5) * 0.06,
+      vy: Math.max(0.08, d.y * spd + 0.14),
+      vz: d.z * spd + (Math.random() - 0.5) * 0.06,
       t: 0,
-      life: opts.life ?? 2.35,
+      life: opts.life ?? 2.75,
       startScale,
-      maxScale: opts.maxScale ?? 0.34,
-      baseOp: opts.opacity ?? 0.36,
-      swayPhase: Math.random() * Math.PI * 2
+      maxScale: opts.maxScale ?? 0.48,
+      baseOp: opts.opacity ?? 0.42,
+      swayPhase: Math.random() * Math.PI * 2,
+      rotSpeed: (Math.random() - 0.5) * 0.72
     });
   }
 
@@ -4505,8 +4555,13 @@ export class BilliardsScene3D {
     this.syncBalls(rackBalls, modeId || 'nineball', true);
   }
 
-  triggerAvatarSmoke(memberId) {
+  triggerAvatarSmoke(memberId, isLocalViewer = false) {
     this.avatarManager.triggerSmoke?.(memberId);
+    // 第一人稱（瞄準／走動）抽菸時，鏡頭不亂轉但真實吐出 3D 白色捲曲煙霧從視野前方往吊燈飄升！
+    if (isLocalViewer && (this.cameraMode === 'fp' || this.cameraMode === 'walk')) {
+      this.fpSmokeTimer = 3.2;
+      this.fpSmokeEmitCooldown = 0;
+    }
   }
 
   triggerAvatarChalkRub(memberId) {
@@ -4975,7 +5030,36 @@ export class BilliardsScene3D {
       }
     }
 
-    // 5.25 更新 3D 抽菸／雪茄飄散煙霧粒子（往斜上方自然擴散捲曲消散！）
+    // 5.24 第一人稱抽菸視野前方 3D 吐煙流（讓自己瞄準抽菸時眼前也有真實繚繞白煙往吊燈飄起！）
+    if (this.fpSmokeTimer > 0) {
+      this.fpSmokeTimer = Math.max(0, this.fpSmokeTimer - clampedDt);
+      const uFp = 1 - this.fpSmokeTimer / 3.2;
+      this.fpSmokeEmitCooldown = Math.max(0, (this.fpSmokeEmitCooldown || 0) - clampedDt);
+      if (uFp >= 0.32 && uFp <= 0.80 && this.fpSmokeEmitCooldown <= 0 && (this.cameraMode === 'fp' || this.cameraMode === 'walk')) {
+        this.fpSmokeEmitCooldown = 0.055;
+        const camFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+        const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+        const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
+        const origin = this.camera.position.clone()
+          .addScaledVector(camFwd, 0.52)
+          .addScaledVector(camUp, -0.16)
+          .addScaledVector(camRight, (Math.random() - 0.5) * 0.08);
+        const dir = camFwd.clone().multiplyScalar(0.75)
+          .addScaledVector(camUp, 0.56 + Math.random() * 0.16)
+          .addScaledVector(camRight, (Math.random() - 0.5) * 0.22)
+          .normalize();
+        this.spawnSmokePuff(origin, dir, {
+          speed: 0.42 + Math.random() * 0.14,
+          scale: 0.095,
+          maxScale: 0.62,
+          life: 2.8,
+          opacity: 0.34,
+          color: '#e6eef8'
+        });
+      }
+    }
+
+    // 5.25 更新 3D 抽菸／雪茄飄散煙霧粒子（真實翻滾捲曲、自然減速上升擴散消散！）
     for (let i = this.smokePuffs.length - 1; i >= 0; i--) {
       const s = this.smokePuffs[i];
       s.t += clampedDt;
@@ -4985,16 +5069,17 @@ export class BilliardsScene3D {
         this.smokePuffs.splice(i, 1);
       } else {
         const u = s.t / s.life;
-        s.vx *= Math.pow(0.28, clampedDt);
-        s.vz *= Math.pow(0.28, clampedDt);
-        s.vy = Math.min(0.28, s.vy + 0.04 * clampedDt);
-        s.sprite.position.x += (s.vx + Math.sin(s.t * 2.4 + s.swayPhase) * 0.04) * clampedDt;
+        s.vx *= Math.pow(0.24, clampedDt);
+        s.vz *= Math.pow(0.24, clampedDt);
+        s.vy = Math.min(0.32, s.vy + 0.045 * clampedDt);
+        s.sprite.position.x += (s.vx + Math.sin(s.t * 2.1 + s.swayPhase) * 0.055) * clampedDt;
         s.sprite.position.y += s.vy * clampedDt;
-        s.sprite.position.z += (s.vz + Math.cos(s.t * 2.1 + s.swayPhase) * 0.04) * clampedDt;
-        const sc = s.startScale + (s.maxScale - s.startScale) * Math.pow(u, 0.72);
+        s.sprite.position.z += (s.vz + Math.cos(s.t * 1.9 + s.swayPhase) * 0.055) * clampedDt;
+        s.sprite.material.rotation += (s.rotSpeed || 0) * clampedDt;
+        const sc = s.startScale + (s.maxScale - s.startScale) * Math.pow(u, 0.68);
         s.sprite.scale.set(sc, sc, 1);
-        const fadeIn = Math.min(1, u * 5.0);
-        const fadeOut = Math.pow(1 - u, 1.35);
+        const fadeIn = Math.min(1, u * 5.2);
+        const fadeOut = Math.pow(1 - u, 1.45);
         s.sprite.material.opacity = s.baseOp * fadeIn * fadeOut;
       }
     }

@@ -4,6 +4,7 @@
 import { GAME_MODES, POOL_BALL_COLORS, SNOOKER_COLORS, QUICK_EMOTES, getTableGeometry } from '/shared/constants.js';
 import { CHALLENGES, CHALLENGE_CATEGORIES, getNextChallenge } from '/shared/challenges.js';
 import { getRankInfo, RANK_TIERS } from '/shared/ranks.js';
+import { TOURNAMENT_TIERS } from '/shared/tournaments.js';
 
 export class UIController {
   constructor(callbacks) {
@@ -20,6 +21,10 @@ export class UIController {
       subMatchShared: document.getElementById('sub-match-shared'),
       subRulesStack: document.getElementById('sub-rules-stack'),
       subPaneAI: document.getElementById('sub-pane-ai'),
+      subPaneTournament: document.getElementById('sub-pane-tournament'),
+      segTournamentTier: document.getElementById('seg-tournament-tier'),
+      tournamentTierDesc: document.getElementById('tournament-tier-desc'),
+      btnStartTournament: document.getElementById('btn-start-tournament'),
       subPaneOnline: document.getElementById('sub-pane-online'),
       subPanePractice: document.getElementById('sub-pane-practice'),
       paneHomeWardrobe: document.getElementById('pane-home-wardrobe'),
@@ -95,6 +100,17 @@ export class UIController {
       minimapBox: document.getElementById('minimap-box'),
       minimapCanvas: document.getElementById('minimap-canvas'),
       seriesHeader: document.getElementById('series-header'),
+      tournamentHudBar: document.getElementById('tournament-hud-bar'),
+      tournamentHudLabel: document.getElementById('tournament-hud-label'),
+      btnOpenBracket: document.getElementById('btn-open-bracket'),
+      tournamentModal: document.getElementById('tournament-modal'),
+      tournamentModalTitle: document.getElementById('tournament-modal-title'),
+      tournamentModalSub: document.getElementById('tournament-modal-sub'),
+      tournamentBracketBody: document.getElementById('tournament-bracket-body'),
+      tournamentEarnedBadge: document.getElementById('tournament-earned-badge'),
+      btnCloseTournament: document.getElementById('btn-close-tournament'),
+      btnTournamentNext: document.getElementById('btn-tournament-next'),
+      btnTournamentRestart: document.getElementById('btn-tournament-restart'),
       hudScoreboard: document.getElementById('hud-scoreboard'),
       shotClockBar: document.getElementById('shot-clock-bar'),
       shotClockTime: document.getElementById('shot-clock-time'),
@@ -241,6 +257,8 @@ export class UIController {
     };
 
     this.selectedMode = 'nineball';
+    this.selectedTournamentTier = 'masters';
+    this.latestTournament = null;
     this.selectedCharacterId = 'james';
     this.selectedGlasses = 'off';
     this.selectedChallengeCat = 'all';
@@ -259,6 +277,7 @@ export class UIController {
     // 方案 A：Pure Pool 極簡左列主選單 → 點擊任一項平滑展開精簡子面板，點返回或按 Esc 恢復純淨首頁！
     const SUB_TITLES = {
       ai: '▶ AI 單人對戰',
+      tournament: '👑 俱樂部 8 強錦標賽',
       online: '🌐 線上多人連線',
       practice: '🎯 練習與 18 關殘局',
       wardrobe: '👔 紳士衣櫃與球館'
@@ -271,8 +290,9 @@ export class UIController {
       if (this.el.subpanelTitle) this.el.subpanelTitle.textContent = SUB_TITLES[key] || '';
       const isWardrobe = key === 'wardrobe';
       this.el.subMatchShared?.classList.toggle('hidden', isWardrobe);
-      this.el.subRulesStack?.classList.toggle('hidden', isWardrobe || key === 'practice');
+      this.el.subRulesStack?.classList.toggle('hidden', isWardrobe || key === 'practice' || key === 'tournament');
       this.el.subPaneAI?.classList.toggle('hidden', key !== 'ai');
+      this.el.subPaneTournament?.classList.toggle('hidden', key !== 'tournament');
       this.el.subPaneOnline?.classList.toggle('hidden', key !== 'online');
       this.el.subPanePractice?.classList.toggle('hidden', key !== 'practice');
       this.el.paneHomeWardrobe?.classList.toggle('hidden', !isWardrobe);
@@ -362,6 +382,7 @@ export class UIController {
       shotClockSec: Number(this.el.shotClockSelect?.value) || 0,
       doubles: this.el.doublesSelect?.value === '1'
     });
+    this.getCustomOpts = getCustomOpts;
 
     // 生涯與排行彈窗 & 殘局挑戰選單開啟按鈕
     const openCareer = () => {
@@ -406,6 +427,48 @@ export class UIController {
     this.el.btnUseExtension?.addEventListener('click', () => {
       this.cb.onUseExtension?.();
       this.el.btnUseExtension.blur();
+    });
+
+    // 👑 俱樂部錦標賽等級選擇卡片與報名按鈕
+    this.el.segTournamentTier?.querySelectorAll('button[data-val]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.selectedTournamentTier = btn.dataset.val;
+        this.el.segTournamentTier.querySelectorAll('button[data-val]').forEach(b => b.classList.toggle('active', b === btn));
+        const tier = TOURNAMENT_TIERS[this.selectedTournamentTier];
+        if (this.el.tournamentTierDesc && tier) this.el.tournamentTierDesc.textContent = tier.desc;
+      });
+    });
+    this.el.btnStartTournament?.addEventListener('click', () => {
+      this.cb.onStartTournament?.({
+        tournamentTier: this.selectedTournamentTier || 'masters',
+        modeId: this.selectedMode,
+        playerName: this.el.playerNameInput.value,
+        aimGuide: this.el.aimGuideSelect.value,
+        ...getCustomOpts()
+      });
+    });
+    this.el.btnOpenBracket?.addEventListener('click', () => {
+      if (this.latestTournament) this.renderTournamentModal(this.latestTournament);
+      this.el.tournamentModal?.classList.remove('hidden');
+      this.el.btnOpenBracket.blur();
+    });
+    this.el.btnCloseTournament?.addEventListener('click', () => this.el.tournamentModal?.classList.add('hidden'));
+    this.el.tournamentModal?.addEventListener('click', (e) => {
+      if (e.target === this.el.tournamentModal) this.el.tournamentModal.classList.add('hidden');
+    });
+    this.el.btnTournamentNext?.addEventListener('click', () => {
+      this.el.tournamentModal?.classList.add('hidden');
+      this.cb.onTournamentNextRound?.();
+    });
+    this.el.btnTournamentRestart?.addEventListener('click', () => {
+      this.el.tournamentModal?.classList.add('hidden');
+      this.cb.onStartTournament?.({
+        tournamentTier: this.latestTournament?.tierId || this.selectedTournamentTier || 'masters',
+        modeId: this.latestTournament?.modeId || this.selectedMode,
+        playerName: this.el.playerNameInput.value,
+        aimGuide: this.el.aimGuideSelect.value,
+        ...getCustomOpts()
+      });
     });
 
     // 首頁按鈕
@@ -674,11 +737,22 @@ export class UIController {
 
     this.el.hudRoomBadge.addEventListener('click', () => this.cb.onCopyInvite());
 
-    // 勝敗結算視窗（支援殘局下一關／重試與多局搶勝推進！）
+    // 勝敗結算視窗（支援殘局下一關／錦標賽晉級下一輪與多局搶勝推進！）
     this.el.btnNextFrame.addEventListener('click', () => {
       const nextChId = this.el.btnNextFrame.dataset.challengeNext;
+      const tAction = this.el.btnNextFrame.dataset.tournamentAction;
       if (nextChId) {
         this.cb.onStartChallenge?.(nextChId);
+      } else if (tAction === 'next') {
+        this.cb.onTournamentNextRound?.();
+      } else if (tAction === 'restart') {
+        this.cb.onStartTournament?.({
+          tournamentTier: this.latestTournament?.tierId || this.selectedTournamentTier || 'masters',
+          modeId: this.latestTournament?.modeId || this.selectedMode,
+          playerName: this.el.playerNameInput.value,
+          aimGuide: this.el.aimGuideSelect.value,
+          ...(this.getCustomOpts ? this.getCustomOpts() : {})
+        });
       } else {
         this.cb.onStartMatch();
       }
@@ -687,6 +761,9 @@ export class UIController {
       if (this.el.btnFrameBackLobby.dataset.openChallenges) {
         this.renderChallengesModal();
         this.el.challengesModal?.classList.remove('hidden');
+      } else if (this.el.btnFrameBackLobby.dataset.openBracket) {
+        if (this.latestTournament) this.renderTournamentModal(this.latestTournament);
+        this.el.tournamentModal?.classList.remove('hidden');
       } else {
         this.cb.onReturnToLobby();
       }
@@ -863,7 +940,7 @@ export class UIController {
       this.el.chalkPctPill.textContent = wearEnabled ? `${val}%` : '∞';
     }
     if (this.el.btnChalkRub) {
-      this.el.btnChalkRub.classList.toggle('chalk-low', Boolean(wearEnabled && val < 25));
+      this.el.btnChalkRub.classList.toggle('chalk-low', Boolean(wearEnabled && val < 20));
     }
   }
 
@@ -1242,15 +1319,28 @@ export class UIController {
 
     const match = room.match;
     const isChallenge = room.roomType === 'challenge' && Boolean(match?.challenge);
+    const isTournament = room.roomType === 'tournament' && Boolean(room.tournament);
+    this.latestTournament = isTournament ? room.tournament : null;
     const aiLabels = { amateur: '業餘', pro: '職業', master: '大師', apex: '世界之巔' };
     this.el.hudRoomBadge.textContent = isChallenge
       ? `🎯 殘局第 ${match.challenge.index} 關`
-      : (room.roomType === 'online'
-        ? `房號 ${room.code} 📋`
-        : (room.roomType === 'vs_ai'
-          ? `${room.settings.doubles ? '👥 2v2 AI' : 'vs AI'}（${aiLabels[room.settings.aiLevel] || '職業'}）`
-          : (room.roomType === 'solo' ? '單人練習' : (room.settings.doubles ? '👥 本機 2v2' : '本機雙人'))));
+      : (isTournament
+        ? `${room.tournament.tierIcon} ${room.tournament.tierName}`
+        : (room.roomType === 'online'
+          ? `房號 ${room.code} 📋`
+          : (room.roomType === 'vs_ai'
+            ? `${room.settings.doubles ? '👥 2v2 AI' : 'vs AI'}（${aiLabels[room.settings.aiLevel] || '職業'}）`
+            : (room.roomType === 'solo' ? '單人練習' : (room.settings.doubles ? '👥 本機 2v2' : '本機雙人')))));
     this.el.hudModeBadge.textContent = mode.shortName;
+
+    // 👑 8 強俱樂部錦標賽即時賽程列
+    if (this.el.tournamentHudBar) {
+      this.el.tournamentHudBar.classList.toggle('hidden', !isTournament);
+      if (isTournament) {
+        const t = room.tournament;
+        this.el.tournamentHudLabel.textContent = `${t.tierIcon} ${t.tierName} · ${t.roundName} (${t.roundIndex + 1}/3) · +${t.earnedBonusPts}分`;
+      }
+    }
 
     // 多局搶勝＆2v2 雙打賽制橫幅
     if (this.el.seriesHeader) {
@@ -1388,10 +1478,15 @@ export class UIController {
     if (match && match.phase === 'frame_over') {
       this.el.frameOverModal.classList.remove('hidden');
       const modalCard = this.el.frameOverModal.querySelector('.modal-card');
-      const isChamp = Boolean(match.isSeriesOver && (room.series?.raceTo || 1) > 1);
+      const isChamp = Boolean(
+        (match.isSeriesOver && (room.series?.raceTo || 1) > 1) ||
+        (isTournament && room.tournament?.status === 'champion')
+      );
       modalCard?.classList.toggle('champion-ceremony', isChamp);
 
       if (isChallenge) {
+        delete this.el.btnNextFrame.dataset.tournamentAction;
+        delete this.el.btnFrameBackLobby.dataset.openBracket;
         const ch = match.challenge;
         const passed = ch.result === 'cleared';
         const nextCh = getNextChallenge(ch.id);
@@ -1410,9 +1505,42 @@ export class UIController {
         this.el.btnFrameBackLobby.classList.remove('hidden');
         this.el.btnFrameBackLobby.textContent = '🎯 選其他關卡';
         this.el.btnFrameBackLobby.dataset.openChallenges = '1';
-      } else {
+      } else if (isTournament) {
         delete this.el.btnNextFrame.dataset.challengeNext;
         delete this.el.btnFrameBackLobby.dataset.openChallenges;
+        const t = room.tournament;
+        if (t.status === 'champion') {
+          this.el.frameOverTitle.textContent = `👑 ${t.tierName} 總冠軍誕生！`;
+          this.el.frameOverDesc.textContent = `🏆 連勝 3 輪橫掃 8 強！本輪奪冠狂領 +${t.lastRoundBonusPts} 積分（本屆累計額外獎勵 +${t.earnedBonusPts} 分）！`;
+          this.el.btnNextFrame.textContent = '🏆 再次報名挑戰錦標賽';
+          this.el.btnNextFrame.dataset.tournamentAction = 'restart';
+        } else if (t.status === 'between_rounds') {
+          this.el.frameOverTitle.textContent = `🔥 ${t.placementLabel}（+${t.lastRoundBonusPts} 積分）`;
+          this.el.frameOverDesc.textContent = `下一輪【${t.roundName}】將迎戰 ${t.currentOpponent?.name || '俱樂部強敵'}！`;
+          this.el.btnNextFrame.textContent = `▶ 出戰【${t.roundName}】`;
+          this.el.btnNextFrame.dataset.tournamentAction = 'next';
+        } else {
+          this.el.frameOverTitle.textContent = `🏁 錦標賽結算 · ${t.placementLabel}`;
+          this.el.frameOverDesc.textContent = `雖敗猶榮！本屆獲得參賽獎勵 +${t.earnedBonusPts} 額外段位積分。`;
+          this.el.btnNextFrame.textContent = '🏆 重新報名捲土重來';
+          this.el.btnNextFrame.dataset.tournamentAction = 'restart';
+        }
+        this.el.frameOverStats.innerHTML = `
+          <div class="stat-pill">
+            <strong>${t.tierIcon} ${escapeHtml(t.tierName)}（${escapeHtml(t.multiplierLabel)}）</strong>
+            <span>目前成績：${escapeHtml(t.placementLabel)}</span>
+            <span>本屆錦標賽額外獎勵：+${t.earnedBonusPts} 段位積分</span>
+          </div>
+        `;
+        this.el.btnNextFrame.classList.remove('hidden');
+        this.el.btnFrameBackLobby.classList.remove('hidden');
+        this.el.btnFrameBackLobby.textContent = '🏆 檢視 8 強賽程表';
+        this.el.btnFrameBackLobby.dataset.openBracket = '1';
+      } else {
+        delete this.el.btnNextFrame.dataset.challengeNext;
+        delete this.el.btnNextFrame.dataset.tournamentAction;
+        delete this.el.btnFrameBackLobby.dataset.openChallenges;
+        delete this.el.btnFrameBackLobby.dataset.openBracket;
         this.el.btnFrameBackLobby.textContent = '回大廳換模式';
 
         const winner = match.players.find(p => p.id === match.winnerId);
@@ -1579,7 +1707,7 @@ export class UIController {
           <div class="kpi-box"><span>總勝場 / 勝率</span><strong>${career.wins} 勝 · ${winRate}%</strong><small>共 ${career.matchesPlayed} 場對戰</small></div>
           <div class="kpi-box"><span>生涯總進球率</span><strong>${acc}%</strong><small>${career.totalPots} / ${career.totalShots} 桿 · 最高連進 ${career.bestStreak}</small></div>
           <div class="kpi-box gold"><span>司諾克單桿殿堂</span><strong>${career.bestSnookerBreak} 分</strong><small>破百 ${career.centuryBreaks} 次 · 147 滿分 ${career.max147Count} 次</small></div>
-          <div class="kpi-box"><span>一桿清台 / 錦標賽</span><strong>${career.clearTables} 次清台</strong><small>奪冠 ${career.raceTrophies} 座 · 雙打 ${career.doublesWins} 勝</small></div>
+          <div class="kpi-box"><span>清台 / 錦標賽冠軍</span><strong>🏆 ${career.tournamentWins || 0} 冠 · ${career.clearTables} 清台</strong><small>錦標賽加分 +${career.tournamentBonusPts || 0} · 搶局 ${career.raceTrophies} 座</small></div>
           <div class="kpi-box"><span>特技神球＆最快開球</span><strong>⚡${career.bankShots} 翻 · 🚀${career.jumpShots} 跳</strong><small>最快開球 ${career.bestBreakSpeedKmh ? `${career.bestBreakSpeedKmh} km/h` : '--'} · 🌀${career.masseShots} 弧線</small></div>
           <div class="kpi-box accent"><span>殘局特技挑戰</span><strong>${chCleared} / ${CHALLENGES.length} 關</strong><small>完成每關 +40 段位積分</small></div>
         </div>
@@ -1620,6 +1748,60 @@ export class UIController {
         </table>
       `;
     }
+  }
+
+  /**
+   * 👑 渲染 8 強單敗淘汰錦標賽即時賽程樹（八強 → 四強 → 總決賽！）
+   */
+  renderTournamentModal(t) {
+    if (!t || !this.el.tournamentBracketBody) return;
+    this.latestTournament = t;
+    if (this.el.tournamentModalTitle) {
+      this.el.tournamentModalTitle.textContent = `${t.tierIcon} ${t.tierName}（${t.multiplierLabel}）`;
+    }
+    if (this.el.tournamentModalSub) {
+      this.el.tournamentModalSub.textContent = `目前進度：${t.placementLabel} · 單敗淘汰制，每輪勝場與奪冠皆可獲巨額段位積分！`;
+    }
+    if (this.el.tournamentEarnedBadge) {
+      this.el.tournamentEarnedBadge.textContent = `本屆累計錦標賽加分：+${t.earnedBonusPts || 0} 分`;
+    }
+    if (this.el.btnTournamentNext) {
+      const canNext = t.status === 'between_rounds';
+      this.el.btnTournamentNext.classList.toggle('hidden', !canNext);
+      if (canNext) this.el.btnTournamentNext.textContent = `▶ 出戰【${t.roundName}】`;
+    }
+    if (this.el.btnTournamentRestart) {
+      const ended = t.status === 'champion' || t.status === 'eliminated';
+      this.el.btnTournamentRestart.classList.toggle('hidden', !ended);
+    }
+
+    const renderSlot = (player, winnerId) => {
+      if (!player) return '<div class="bracket-slot"><span>待定...</span></div>';
+      const isMe = Boolean(player.isHuman);
+      const won = Boolean(winnerId && winnerId === player.id);
+      const lost = Boolean(winnerId && winnerId !== player.id);
+      const cls = `${isMe ? 'is-me' : ''} ${won ? 'won' : (lost ? 'lost' : '')}`.trim();
+      const tag = won ? '✓' : (isMe ? '你' : '');
+      return `<div class="bracket-slot ${cls}"><span>${escapeHtml(player.name)}</span><b>${tag}</b></div>`;
+    };
+
+    this.el.tournamentBracketBody.innerHTML = (t.rounds || []).map((round) => {
+      const matchesHtml = (round.matches || []).map((m) => {
+        const hasHuman = Boolean(m.a?.isHuman || m.b?.isHuman);
+        return `
+          <div class="bracket-match ${hasHuman ? 'is-human' : ''}">
+            ${renderSlot(m.a, m.winnerId)}
+            ${renderSlot(m.b, m.winnerId)}
+          </div>
+        `;
+      }).join('');
+      return `
+        <div class="bracket-col">
+          <div class="bracket-col-title">${escapeHtml(round.short)}</div>
+          ${matchesHtml}
+        </div>
+      `;
+    }).join('');
   }
 
   /**

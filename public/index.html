@@ -35,11 +35,16 @@
         <h1 class="pure-hero-title">3D 撞球俱樂部</h1>
       </div>
 
-      <!-- 主選單 5 行極簡大字導覽 -->
+      <!-- 主選單 6 行極簡大字導覽（方案 A 純排版金條風格，含高分 8 強錦標賽！） -->
       <nav id="home-main-nav" class="pure-nav-list" aria-label="主選單">
         <button type="button" class="pure-nav-item active" data-subpanel="ai">
           <span class="nav-ico">▶</span>
           <span>AI 單人對戰</span>
+        </button>
+        <button type="button" class="pure-nav-item" data-subpanel="tournament">
+          <span class="nav-ico">👑</span>
+          <span>俱樂部錦標賽</span>
+          <span class="nav-bonus-pill">最高 3.5× 分</span>
         </button>
         <button type="button" class="pure-nav-item" data-subpanel="online">
           <span class="nav-ico">🌐</span>
@@ -142,6 +147,29 @@
               </select>
               <button id="btn-start-ai" class="btn btn-primary">▶ 開始對戰</button>
             </div>
+          </div>
+        </div>
+
+        <!-- 子面板 1.5：👑 俱樂部 8 強單敗淘汰錦標賽（高倍段位加分＋冠軍獎盃！） -->
+        <div id="sub-pane-tournament" class="dock-pane hidden">
+          <div class="dock-box tournament-setup-box">
+            <div class="w-label" style="margin-bottom:6px;">選擇錦標賽等級（8 強單敗淘汰 · 連贏 3 場奪冠！）</div>
+            <div class="tournament-tier-grid" id="seg-tournament-tier">
+              <button type="button" class="t-tier-card" data-val="open">
+                <div class="t-tier-top"><span>🥉 俱樂部公開賽</span><b class="t-mult">2.0× 分</b></div>
+                <div class="t-tier-sub">八強業餘 → 決賽職業 · 奪冠 +525 額外積分</div>
+              </button>
+              <button type="button" class="t-tier-card active" data-val="masters">
+                <div class="t-tier-top"><span>🥇 菁英大師邀請賽</span><b class="t-mult">2.5× 分</b></div>
+                <div class="t-tier-sub">八強職業 → 決賽大師 · 奪冠 +855 額外積分</div>
+              </button>
+              <button type="button" class="t-tier-card gold" data-val="world">
+                <div class="t-tier-top"><span>👑 世界之巔冠軍賽</span><b class="t-mult">3.5× 爆分</b></div>
+                <div class="t-tier-sub">決賽硬剛「世界之巔」· 奪冠 +1,325 巨額積分</div>
+              </button>
+            </div>
+            <p id="tournament-tier-desc" class="t-tier-desc">俱樂部精銳齊聚：八強職業 → 四強與決賽大師防守，奪冠直領 +855 額外積分！</p>
+            <button id="btn-start-tournament" class="btn btn-primary btn-lg full-w" type="button">👑 立即報名開打錦標賽</button>
           </div>
         </div>
 
@@ -383,6 +411,13 @@
       <div class="hud-center-stack">
         <!-- 多局搶勝錦標賽賽制標頭（搶 3 / 5 / 7 局） -->
         <div id="series-header" class="series-header hidden"></div>
+
+        <!-- 👑 8 強俱樂部錦標賽即時賽程列（隨時點擊查看 8 強淘汰對陣表與累計加分！） -->
+        <div id="tournament-hud-bar" class="tournament-hud-bar hidden">
+          <span id="tournament-hud-label">👑 菁英大師邀請賽 · 八強戰 (1/3)</span>
+          <button id="btn-open-bracket" class="pro-chip gold" type="button">🏆 賽程表</button>
+        </div>
+
         <div id="hud-scoreboard" class="scoreboard"></div>
 
         <!-- 🔥 職業賽限時出桿計時器 ＋ 每局 1 次 +30s 加時特權 -->
@@ -733,7 +768,7 @@
           <div class="set-checks">
             <label><input id="set-bgm-on" type="checkbox" /> <span>開啟暗黑酒館爵士輕音樂</span></label>
             <label><input id="set-referee-voice" type="checkbox" checked /> <span>👏 開啟俱樂部現場觀眾掌聲與歡呼</span></label>
-            <label><input id="set-chalk-wear" type="checkbox" checked /> <span>🧱 啟用真實巧克耗損（低巧克打大塞會滑桿）</span></label>
+            <label><input id="set-chalk-wear" type="checkbox" checked /> <span>🧱 啟用真實巧克耗損（滿巧克約可打 12–16 桿才需補擦）</span></label>
             <label><input id="set-mouse-stroke" type="checkbox" checked /> <span>🖱 啟用滑鼠右鍵推拉出桿（Mouse Stroke）</span></label>
             <label><input id="set-auto-replay" type="checkbox" checked /> <span>最後一顆致勝球自動 0.4× 慢動作重播</span></label>
             <label><input id="set-show-minimap" type="checkbox" checked /> <span>顯示左上戰術雷達小地圖</span></label>
@@ -801,6 +836,29 @@
         </div>
       </div>
       <div id="public-rooms-list" class="public-rooms-list"></div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       👑 俱樂部 8 強單敗淘汰錦標賽即時賽程表（八強 → 四強 → 總決賽！）
+       ========================================================= -->
+  <div id="tournament-modal" class="overlay-backdrop hidden">
+    <div class="glass-card modal-card tournament-modal-card">
+      <div class="modal-head">
+        <div>
+          <h2 id="tournament-modal-title">👑 俱樂部 8 強錦標賽賽程表</h2>
+          <p id="tournament-modal-sub" class="modal-sub-note">單敗淘汰制 · 晉級每輪皆領巨額段位獎勵積分！</p>
+        </div>
+        <button id="btn-close-tournament" class="btn btn-ghost btn-sm" type="button">關閉</button>
+      </div>
+      <div id="tournament-bracket-body" class="bracket-grid"></div>
+      <div class="tournament-modal-foot">
+        <span id="tournament-earned-badge" class="t-earned-pill">累計錦標賽加分：+0 分</span>
+        <div style="display:flex;gap:10px;">
+          <button id="btn-tournament-next" class="btn btn-primary hidden" type="button">▶ 出戰下一輪</button>
+          <button id="btn-tournament-restart" class="btn btn-accent hidden" type="button">🏆 重新報名錦標賽</button>
+        </div>
+      </div>
     </div>
   </div>
 
